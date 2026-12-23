@@ -83,7 +83,6 @@ fn main() {
             "clipper2c/src/clipper64.cpp",
             "clipper2c/src/clipperd.cpp",
             "clipper2c/src/clipperoffset.cpp",
-            "clipper2c/src/conv.cpp",
             "clipper2c/src/polytree.cpp",
             "clipper2c/src/rect.cpp",
             "clipper2c/src/svg.cpp",
