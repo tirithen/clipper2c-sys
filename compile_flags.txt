@@ -1,0 +1,9 @@
+-xc++
+-std=c++17
+-DNDEBUG
+-fno-exceptions
+-fno-rtti
+-Iclipper2c/vendor/Clipper2/CPP/Clipper2Lib/include
+-Iclipper2c/vendor/Clipper2/CPP/Utils
+-Iclipper2c/include
+-Iclipper2c/src

@@ -1,0 +1,6 @@
+If:
+  PathMatch: clipper2c/src/.*
+CompileFlags:
+  Add:
+    - -Wall
+    - -Wextra
