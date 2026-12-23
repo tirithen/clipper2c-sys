@@ -1,23 +1,84 @@
 use std::env;
+use std::path::{Path, PathBuf};
+
+fn emit_rerun_for_dir(dir: &Path) {
+    let mut dirs = vec![dir.to_path_buf()];
+    let mut paths: Vec<PathBuf> = Vec::new();
+    while let Some(current) = dirs.pop() {
+        paths.push(current.clone());
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    for path in paths {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+}
 
 fn main() {
-    println!("cargo:rerun-if-changed=clipper2c");
+    emit_rerun_for_dir(Path::new("clipper2c"));
     if cfg!(feature = "update-bindings") {
         println!("cargo:rerun-if-changed=generated");
     }
 
-    cc::Build::new()
-        .cpp(true)
-        .opt_level(3)
-        .include("clipper2c/vendor/Clipper2/CPP/Clipper2Lib/include/")
-        .include("clipper2c/vendor/Clipper2/CPP/Utils/")
-        .include("clipper2c/include")
-        .include("clipper2c/src")
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
+    let is_msvc = target_env == "msvc";
+
+    let configure_common = |build: &mut cc::Build| {
+        build
+            .cpp(true)
+            .opt_level(3)
+            .define("NDEBUG", None)
+            .include("clipper2c/vendor/Clipper2/CPP/Clipper2Lib/include/")
+            .include("clipper2c/vendor/Clipper2/CPP/Utils/")
+            .include("clipper2c/include")
+            .include("clipper2c/src");
+        // A C++ exception must not unwind into Rust through the C API.
+        // Without exceptions Clipper2 reports its errors without throwing
+        // (clipper.core.h, DoError). Disable RTTI as well for smaller/faster code.
+        if is_msvc {
+            build
+                .flag("/std:c++17")
+                .flag("/EHs-c-")
+                .flag("/GR-")
+                .define("_HAS_EXCEPTIONS", "0");
+        } else {
+            build
+                .flag_if_supported("-std=c++17")
+                .flag_if_supported("-fno-exceptions")
+                .flag_if_supported("-fno-rtti")
+                .flag_if_supported("-fno-math-errno")
+                .flag_if_supported("-fno-trapping-math");
+        }
+    };
+
+    let mut vendor_build = cc::Build::new();
+    configure_common(&mut vendor_build);
+    vendor_build
+        .file("clipper2c/src/unity_vendor.cpp")
+        // Compile clipper.svg.cpp separately so clipper.engine.cpp's MSVC x64
+        // math macros (fmin/fmax/nearbyint) cannot leak into it or its headers.
+        .file("clipper2c/vendor/Clipper2/CPP/Utils/clipper.svg.cpp")
+        .compile("clipper2c_vendor");
+
+    let mut glue_build = cc::Build::new();
+    configure_common(&mut glue_build);
+    if is_msvc {
+        glue_build.flag("/W4");
+    } else {
+        glue_build.flag("-Wall").flag("-Wextra").flag("-Werror");
+    }
+    glue_build
         .files([
-            "clipper2c/vendor/Clipper2/CPP/Clipper2Lib/src/clipper.engine.cpp",
-            "clipper2c/vendor/Clipper2/CPP/Clipper2Lib/src/clipper.offset.cpp",
-            "clipper2c/vendor/Clipper2/CPP/Clipper2Lib/src/clipper.rectclip.cpp",
-            "clipper2c/vendor/Clipper2/CPP/Utils/clipper.svg.cpp",
             "clipper2c/src/clipper2c.cpp",
             "clipper2c/src/clipper64.cpp",
             "clipper2c/src/clipperd.cpp",
@@ -27,29 +88,7 @@ fn main() {
             "clipper2c/src/rect.cpp",
             "clipper2c/src/svg.cpp",
         ])
-        // A C++ exception must not unwind into Rust through the C API.
-        // Without exceptions Clipper2 reports its errors without throwing
-        // (clipper.core.h, DoError).
-        .flag_if_supported("-fno-exceptions")
-        .flag_if_supported("-std:c++17") // MSVC
-        .flag_if_supported("-std=c++17")
         .compile("clipper2c");
-
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
-    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
-
-    match (target_os.as_str(), target_env.as_str()) {
-        ("linux", _) | ("hurd", _) | ("windows", "gnu") | ("android", _) => {
-            println!("cargo:rustc-link-lib=dylib=stdc++")
-        }
-        ("macos", _) | ("ios", _) => println!("cargo:rustc-link-lib=dylib=c++"),
-        ("windows", "msvc") => {}
-        // For wasm32-unknown-unknown the C++ stdlib is compiled into the .a
-        // archive by the WASI SDK toolchain, so no separate link step is needed.
-        ("unknown", _) => {}
-        // cc links the C++ standard library of every other target itself.
-        _ => {}
-    }
 
     #[cfg(feature = "generate-bindings")]
     {
@@ -61,6 +100,7 @@ fn main() {
             .derive_partialeq(true)
             .derive_eq(true)
             .derive_hash(true)
+            .layout_tests(false)
             .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
             .parse_callbacks(Box::new(OpaqueHandlesStayCopy))
             .allowlist_type("ClipperClipperD")
@@ -159,7 +199,7 @@ fn main() {
             .allowlist_function("clipper_paths64_inflate")
             .allowlist_function("clipper_paths64_to_pathsd")
             .allowlist_function("clipper_paths64_area")
-            // ClipperD Methods
+            // Clipper64 Methods
             .allowlist_function("clipper_clipper64_size")
             .allowlist_function("clipper_clipper64")
             .allowlist_function("clipper_clipper64_add_subject")
@@ -173,14 +213,12 @@ fn main() {
             .allowlist_function("clipper_clipper64_get_reverse_solution")
             .allowlist_function("clipper_clipper64_clear")
             .allowlist_function("clipper_delete_clipper64")
-            // PolyTreeD Methods
+            // PolyTree64 Methods
             .allowlist_function("clipper_polytree64_size")
             .allowlist_function("clipper_polytree64")
             .allowlist_function("clipper_polytree64_parent")
             .allowlist_function("clipper_polytree64_count")
             .allowlist_function("clipper_polytree64_get_child")
-            .allowlist_function("clipper_polytree64_set_inv_scale")
-            .allowlist_function("clipper_polytree64_inv_scale")
             .allowlist_function("clipper_polytree64_add_child")
             .allowlist_function("clipper_polytree64_is_hole")
             .allowlist_function("clipper_polytree64_polygon")
