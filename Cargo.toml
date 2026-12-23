@@ -26,7 +26,7 @@ criterion = { version = "0.8", features = ["html_reports"] }
 
 [build-dependencies]
 bindgen = { version = "0.73.2", optional = true }
-cc = "1.2.61"
+cc = "1.16.0"
 
 [[bench]]
 name = "ffi_bench"
