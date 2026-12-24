@@ -1935,6 +1935,70 @@ fn precision_out_of_range_gives_an_empty_result() {
 }
 
 #[test]
+fn test_pathsd_minkowski_preserves_precision() {
+    let mut pattern = vec![
+        ClipperPointD {
+            x: -0.0025,
+            y: -0.0025,
+        },
+        ClipperPointD {
+            x: 0.0025,
+            y: -0.0025,
+        },
+        ClipperPointD {
+            x: 0.0025,
+            y: 0.0025,
+        },
+        ClipperPointD {
+            x: -0.0025,
+            y: 0.0025,
+        },
+    ];
+    let mut path = vec![
+        ClipperPointD { x: 0.0, y: 0.0 },
+        ClipperPointD { x: 0.05, y: 0.0 },
+        ClipperPointD { x: 0.05, y: 0.05 },
+        ClipperPointD { x: 0.0, y: 0.05 },
+    ];
+
+    unsafe {
+        let pat = make_pathd(&mut pattern);
+        let p = make_pathd(&mut path);
+        let ps = clipper_pathsd_of_paths(alloc(clipper_pathsd_size()), [p].as_mut_ptr(), 1);
+        clipper_delete_pathd(p);
+
+        let coarse = clipper_pathsd_minkowski_sum(
+            alloc(clipper_pathsd_size()),
+            pat,
+            ps,
+            1,
+            2,
+            ClipperFillRule_NON_ZERO,
+        );
+        let fine = clipper_pathsd_minkowski_sum(
+            alloc(clipper_pathsd_size()),
+            pat,
+            ps,
+            1,
+            4,
+            ClipperFillRule_NON_ZERO,
+        );
+
+        let coarse_pts = collect_pathsd(coarse);
+        let fine_pts = collect_pathsd(fine);
+        assert!(coarse_pts.is_empty());
+        assert_eq!(fine_pts.len(), 2);
+        // Frame of 0.055^2 outer minus 0.045^2 inner hole = 0.001
+        assert!((clipper_pathsd_area(fine) - 0.001).abs() < 1e-6);
+
+        clipper_delete_pathsd(fine);
+        clipper_delete_pathsd(coarse);
+        clipper_delete_pathsd(ps);
+        clipper_delete_pathd(pat);
+    }
+}
+
+#[test]
 fn test_do_horizontal_topx_extrapolation_no_overflow() {
     const MAX_COORD: i64 = i64::MAX >> 2;
     // Horizontal edge at y = 0 whose next vertex drops near -MAX_COORD, paired

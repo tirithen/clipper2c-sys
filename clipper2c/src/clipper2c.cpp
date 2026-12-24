@@ -770,10 +770,15 @@ extern "C"
   {
     const auto &ps = *from_c(paths);
     const auto &pat = *from_c(pattern);
+    if (ps.empty() || pat.empty())
+    {
+      return to_c(new (mem) Paths64());
+    }
     Paths64 summed;
+    summed.reserve(ps.size());
     for (const auto &p : ps)
     {
-      auto ss = MinkowskiSum(pat, p, is_closed);
+      auto ss = MinkowskiSum(pat, p, is_closed != 0);
       summed.insert(summed.end(), std::make_move_iterator(ss.begin()),
                     std::make_move_iterator(ss.end()));
     }
@@ -788,10 +793,15 @@ extern "C"
   {
     const auto &ps = *from_c(paths);
     const auto &pat = *from_c(pattern);
+    if (ps.empty() || pat.empty())
+    {
+      return to_c(new (mem) Paths64());
+    }
     Paths64 diffed;
+    diffed.reserve(ps.size());
     for (const auto &p : ps)
     {
-      auto ds = MinkowskiDiff(pat, p, is_closed);
+      auto ds = MinkowskiDiff(pat, p, is_closed != 0);
       diffed.insert(diffed.end(), std::make_move_iterator(ds.begin()),
                     std::make_move_iterator(ds.end()));
     }
@@ -805,14 +815,19 @@ extern "C"
   {
     const auto &ps = *from_c(paths);
     const auto &pat = *from_c(pattern);
+    if (ps.empty() || pat.empty())
+    {
+      return to_c(new (mem) PathsD());
+    }
     PathsD summed;
+    summed.reserve(ps.size());
     for (const auto &p : ps)
     {
-      auto ss = MinkowskiSum(pat, p, is_closed, precision);
+      auto ss = MinkowskiSum(pat, p, is_closed != 0, precision);
       summed.insert(summed.end(), std::make_move_iterator(ss.begin()),
                     std::make_move_iterator(ss.end()));
     }
-    return to_c(new (mem) PathsD(Union(summed, from_c(fillrule))));
+    return to_c(new (mem) PathsD(Union(summed, from_c(fillrule), precision)));
   }
 
   ClipperPathsD *clipper_pathsd_minkowski_diff(void *mem, ClipperPathD *pattern,
@@ -822,14 +837,19 @@ extern "C"
   {
     const auto &ps = *from_c(paths);
     const auto &pat = *from_c(pattern);
+    if (ps.empty() || pat.empty())
+    {
+      return to_c(new (mem) PathsD());
+    }
     PathsD diffed;
+    diffed.reserve(ps.size());
     for (const auto &p : ps)
     {
-      auto ds = MinkowskiDiff(pat, p, is_closed, precision);
+      auto ds = MinkowskiDiff(pat, p, is_closed != 0, precision);
       diffed.insert(diffed.end(), std::make_move_iterator(ds.begin()),
                     std::make_move_iterator(ds.end()));
     }
-    return to_c(new (mem) PathsD(Union(diffed, from_c(fillrule))));
+    return to_c(new (mem) PathsD(Union(diffed, from_c(fillrule), precision)));
   }
 
   // Geometry
