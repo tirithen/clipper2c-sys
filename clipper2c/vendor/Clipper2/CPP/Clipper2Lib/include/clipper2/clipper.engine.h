@@ -11,6 +11,7 @@
 #define CLIPPER_ENGINE_H
 
 #include "clipper2/clipper.core.h"
+#include <limits>
 #include <queue>
 #include <functional>
 #include <memory>
@@ -160,6 +161,13 @@ namespace Clipper2Lib {
 		explicit HorzJoin(OutPt* ltr, OutPt* rtl) : op1(ltr), op2(rtl) { }
 	};
 
+	struct SelWindow {
+		size_t lo;
+		size_t hi;
+		int64_t max_x;
+		Active* first;
+	};
+
 #ifdef USINGZ
 	typedef std::function<void(const Point64& e1bot, const Point64& e1top,
 		const Point64& e2bot, const Point64& e2top, Point64& pt)> ZCallback64;
@@ -203,7 +211,11 @@ namespace Clipper2Lib {
 		LocalMinimaList::iterator current_locmin_iter_;
 		std::vector<Vertex*> vertex_lists_;
 		std::priority_queue<int64_t> scanline_list_;
+		bool has_last_scanline_ = false;
+		int64_t last_scanline_ = 0;
 		IntersectNodeList intersect_nodes_;
+		std::vector<SelWindow> sel_windows_;
+		std::vector<Active*> sel_order_;
         HorzSegmentList horz_seg_list_;
 		std::vector<HorzJoin> horz_join_list_;
 		void Reset();
@@ -219,15 +231,17 @@ namespace Clipper2Lib {
 		void SetWindCountForClosedPathEdge(Active &edge);
 		void SetWindCountForOpenPathEdge(Active &e);
 		void InsertLocalMinimaIntoAEL(int64_t bot_y);
-		void InsertLeftEdge(Active &e);
+		void InsertLeftEdge(Active &e, Active* finger = nullptr);
 		inline void PushHorz(Active &e);
 		inline bool PopHorz(Active *&e);
 		inline OutPt* StartOpenPath(Active &e, const Point64& pt);
 		inline void UpdateEdgeIntoAEL(Active *e);
 		void IntersectEdges(Active &e1, Active &e2, const Point64& pt);
 		inline void DeleteFromAEL(Active &e);
-		inline void AdjustCurrXAndCopyToSEL(const int64_t top_y);
-		void DoIntersections(const int64_t top_y);
+		void AddToSelWindow(Active& e, size_t i, int64_t max_x);
+		inline bool AdjustCurrXAndFindSelWindows(const int64_t top_y);
+		inline void MergeSelRange(size_t lo, size_t mid, size_t hi, const int64_t top_y);
+		bool DoIntersections(const int64_t top_y);
 		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y);
 		bool BuildIntersectList(const int64_t top_y);
 		void ProcessIntersectList();
@@ -240,7 +254,7 @@ namespace Clipper2Lib {
 		void DoHorizontal(Active &horz);
 		bool ResetHorzDirection(const Active &horz, const Vertex* max_vertex,
 			int64_t &horz_left, int64_t &horz_right);
-		void DoTopOfScanbeam(const int64_t top_y);
+		void DoTopOfScanbeam(const int64_t top_y, bool curr_x_at_top = false);
 		Active *DoMaxima(Active &e);
 		void JoinOutrecPaths(Active &e1, Active &e2);
 		void FixSelfIntersects(OutRec* outrec);
