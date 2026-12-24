@@ -128,9 +128,18 @@ namespace Clipper2Lib {
   {
     if ((currentY == ae.top.y) || (ae.top.x == ae.bot.x)) return ae.top.x;
     else if (currentY == ae.bot.y) return ae.bot.x;
-    else return ae.bot.x + static_cast<int64_t>(nearbyint(ae.dx * (currentY - ae.bot.y)));
-    // nb: std::nearbyint (or std::round) substantially *improves* performance here
-    // as it greatly improves the likelihood of edge adjacency in ProcessIntersectList().
+    else
+    {
+      const double raw = ae.dx * static_cast<double>(currentY - ae.bot.y);
+      constexpr double kLimit = static_cast<double>(INT64_MAX - MAX_COORD);
+      if (raw >= kLimit) return INT64_MAX;
+      if (raw <= -kLimit) return INT64_MIN;
+      if (std::isnan(raw)) return ae.bot.x;
+      const int64_t ioff = static_cast<int64_t>(nearbyint(raw));
+      if (ioff > 0 && ae.bot.x > INT64_MAX - ioff) return INT64_MAX;
+      if (ioff < 0 && ae.bot.x < INT64_MIN - ioff) return INT64_MIN;
+      return ae.bot.x + ioff;
+    }
   }
 
 

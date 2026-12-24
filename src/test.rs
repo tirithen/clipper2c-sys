@@ -1933,3 +1933,69 @@ fn precision_out_of_range_gives_an_empty_result() {
     assert_eq!(out_of_range, 0.0);
     assert_eq!(largest, 4.0);
 }
+
+#[test]
+fn test_do_horizontal_topx_extrapolation_no_overflow() {
+    const MAX_COORD: i64 = i64::MAX >> 2;
+    // Horizontal edge at y = 0 whose next vertex drops near -MAX_COORD, paired
+    // with a shallow nearly-horizontal edge (dx ~ MAX_COORD) passing through (0, 0).
+    // Extrapolating the shallow edge to y = -MAX_COORD exceeds INT64_MAX unless TopX clamps.
+    let mut subj_pts = [
+        ClipperPoint64 {
+            x: -MAX_COORD,
+            y: -MAX_COORD,
+        },
+        ClipperPoint64 { x: 0, y: 0 },
+        ClipperPoint64 { x: MAX_COORD, y: 0 },
+        ClipperPoint64 {
+            x: MAX_COORD,
+            y: -MAX_COORD,
+        },
+    ];
+    let mut clip_pts = [
+        ClipperPoint64 {
+            x: -MAX_COORD,
+            y: -1,
+        },
+        ClipperPoint64 { x: 0, y: 0 },
+        ClipperPoint64 { x: MAX_COORD, y: 1 },
+        ClipperPoint64 {
+            x: MAX_COORD,
+            y: MAX_COORD,
+        },
+        ClipperPoint64 {
+            x: -MAX_COORD,
+            y: MAX_COORD,
+        },
+    ];
+    unsafe {
+        let subj_p = make_path64(&mut subj_pts);
+        let subj =
+            clipper_paths64_of_paths(alloc(clipper_paths64_size()), [subj_p].as_mut_ptr(), 1);
+        let clip_p = make_path64(&mut clip_pts);
+        let clip =
+            clipper_paths64_of_paths(alloc(clipper_paths64_size()), [clip_p].as_mut_ptr(), 1);
+        let c64 = clipper_clipper64(alloc(clipper_clipper64_size()));
+        let closed = clipper_paths64(alloc(clipper_paths64_size()));
+        let open = clipper_paths64(alloc(clipper_paths64_size()));
+        clipper_clipper64_add_subject(c64, subj);
+        clipper_clipper64_add_clip(c64, clip);
+        assert_eq!(
+            clipper_clipper64_execute(
+                c64,
+                ClipperClipType_UNION,
+                ClipperFillRule_NON_ZERO,
+                closed,
+                open
+            ),
+            1
+        );
+        clipper_delete_paths64(open);
+        clipper_delete_paths64(closed);
+        clipper_delete_clipper64(c64);
+        clipper_delete_paths64(clip);
+        clipper_delete_path64(clip_p);
+        clipper_delete_paths64(subj);
+        clipper_delete_path64(subj_p);
+    }
+}
