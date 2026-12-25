@@ -52,13 +52,6 @@ pub struct ClipperPointD {
     pub x: f64,
     pub y: f64,
 }
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of ClipperPointD"][::std::mem::size_of::<ClipperPointD>() - 16usize];
-    ["Alignment of ClipperPointD"][::std::mem::align_of::<ClipperPointD>() - 8usize];
-    ["Offset of field: ClipperPointD::x"][::std::mem::offset_of!(ClipperPointD, x) - 0usize];
-    ["Offset of field: ClipperPointD::y"][::std::mem::offset_of!(ClipperPointD, y) - 8usize];
-};
 #[doc = " Coordinate pair in the engine's native integer (i64) space. Each\n  component must satisfy |c| ≤ INT64_MAX/4 (~2.3 × 10¹⁸); values\n  outside this range produce a range error during a clipping\n  operation."]
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone, Hash, PartialEq, Eq)]
@@ -70,13 +63,29 @@ pub struct ClipperPoint64 {
     pub x: i64,
     pub y: i64,
 }
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of ClipperPoint64"][::std::mem::size_of::<ClipperPoint64>() - 16usize];
-    ["Alignment of ClipperPoint64"][::std::mem::align_of::<ClipperPoint64>() - 8usize];
-    ["Offset of field: ClipperPoint64::x"][::std::mem::offset_of!(ClipperPoint64, x) - 0usize];
-    ["Offset of field: ClipperPoint64::y"][::std::mem::offset_of!(ClipperPoint64, y) - 8usize];
-};
+#[doc = " Read-only view over a contiguous buffer of ClipperPoint64 vertices."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub struct ClipperPath64Slice {
+    pub ptr: *const ClipperPoint64,
+    pub len: usize,
+}
+impl Default for ClipperPath64Slice {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[doc = " Optional callback invoked before path emission so callers can reserve storage."]
+pub type ClipperReserveCallback =
+    ::std::option::Option<unsafe extern "C" fn(ctx: *mut ::std::os::raw::c_void, count: usize)>;
+#[doc = " Callback sink invoked once per output path from one-shot 64-bit operations.\n  `pts` is borrowed for the duration of the callback only."]
+pub type ClipperPath64Callback = ::std::option::Option<
+    unsafe extern "C" fn(ctx: *mut ::std::os::raw::c_void, pts: *const ClipperPoint64, len: usize),
+>;
 pub const ClipperFillRule_EVEN_ODD: ClipperFillRule = 0;
 pub const ClipperFillRule_NON_ZERO: ClipperFillRule = 1;
 pub const ClipperFillRule_POSITIVE: ClipperFillRule = 2;
@@ -767,4 +776,72 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn clipper_delete_clipperoffset(p: *mut ClipperClipperOffset);
+}
+unsafe extern "C" {
+    #[doc = " Bulk slice and stack-allocated one-shot 64-bit operations"]
+    pub fn clipper_boolean_op_64_slices(
+        ct: ClipperClipType,
+        fr: ClipperFillRule,
+        subjects: *const ClipperPath64Slice,
+        len_subjects: usize,
+        open_subjects: *const ClipperPath64Slice,
+        len_open_subjects: usize,
+        clips: *const ClipperPath64Slice,
+        len_clips: usize,
+        closed_reserve: ClipperReserveCallback,
+        closed_cb: ClipperPath64Callback,
+        closed_ctx: *mut ::std::os::raw::c_void,
+        open_reserve: ClipperReserveCallback,
+        open_cb: ClipperPath64Callback,
+        open_ctx: *mut ::std::os::raw::c_void,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn clipper_inflate_64_slices(
+        paths: *const ClipperPath64Slice,
+        len_paths: usize,
+        delta: f64,
+        jt: ClipperJoinType,
+        et: ClipperEndType,
+        miter_limit: f64,
+        arc_tolerance: f64,
+        reserve_cb: ClipperReserveCallback,
+        cb: ClipperPath64Callback,
+        ctx: *mut ::std::os::raw::c_void,
+    );
+}
+unsafe extern "C" {
+    pub fn clipper_path64_minkowski_slice(
+        pat_ptr: *const ClipperPoint64,
+        pat_len: usize,
+        path_ptr: *const ClipperPoint64,
+        path_len: usize,
+        is_sum: ::std::os::raw::c_int,
+        is_closed: ::std::os::raw::c_int,
+        reserve_cb: ClipperReserveCallback,
+        cb: ClipperPath64Callback,
+        ctx: *mut ::std::os::raw::c_void,
+    );
+}
+unsafe extern "C" {
+    pub fn clipper_paths64_area_slices(slices: *const ClipperPath64Slice, len_slices: usize)
+    -> f64;
+}
+unsafe extern "C" {
+    pub fn clipper_point_in_path64_slice(
+        pts: *const ClipperPoint64,
+        len: usize,
+        pt: ClipperPoint64,
+    ) -> ClipperPointInPolygonResult;
+}
+unsafe extern "C" {
+    pub fn clipper_simplify_paths64_slices(
+        slices: *const ClipperPath64Slice,
+        len_slices: usize,
+        epsilon: f64,
+        is_open: ::std::os::raw::c_int,
+        reserve_cb: ClipperReserveCallback,
+        cb: ClipperPath64Callback,
+        ctx: *mut ::std::os::raw::c_void,
+    );
 }

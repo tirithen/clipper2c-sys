@@ -105,7 +105,6 @@
 #![allow(non_snake_case)]
 #![allow(dead_code)]
 #![allow(clippy::unreadable_literal)]
-#![allow(deref_nullptr)]
 
 #[cfg(test)]
 mod test;
@@ -118,3 +117,21 @@ include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/generated/bindings.rs"
 ));
+
+// Target-independent ABI layout checks (works on both 32-bit wasm32 and 64-bit targets).
+const _: () = {
+    assert!(core::mem::size_of::<ClipperPoint64>() == 16);
+    assert!(core::mem::align_of::<ClipperPoint64>() == core::mem::align_of::<i64>());
+    assert!(core::mem::offset_of!(ClipperPoint64, x) == 0);
+    assert!(core::mem::offset_of!(ClipperPoint64, y) == 8);
+
+    assert!(core::mem::size_of::<ClipperPointD>() == 16);
+    assert!(core::mem::align_of::<ClipperPointD>() == core::mem::align_of::<f64>());
+    assert!(core::mem::offset_of!(ClipperPointD, x) == 0);
+    assert!(core::mem::offset_of!(ClipperPointD, y) == 8);
+
+    assert!(core::mem::size_of::<ClipperPath64Slice>() == 2 * core::mem::size_of::<usize>());
+    assert!(core::mem::align_of::<ClipperPath64Slice>() == core::mem::align_of::<usize>());
+    assert!(core::mem::offset_of!(ClipperPath64Slice, ptr) == 0);
+    assert!(core::mem::offset_of!(ClipperPath64Slice, len) == core::mem::size_of::<usize>());
+};

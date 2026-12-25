@@ -45,6 +45,21 @@ extern "C"
     int64_t y;
   } ClipperPoint64;
 
+  /** Read-only view over a contiguous buffer of ClipperPoint64 vertices. */
+  typedef struct ClipperPath64Slice
+  {
+    const ClipperPoint64 *ptr;
+    size_t len;
+  } ClipperPath64Slice;
+
+  /** Optional callback invoked before path emission so callers can reserve storage. */
+  typedef void (*ClipperReserveCallback)(void *ctx, size_t count);
+
+  /** Callback sink invoked once per output path from one-shot 64-bit operations.
+   *  `pts` is borrowed for the duration of the callback only. */
+  typedef void (*ClipperPath64Callback)(void *ctx, const ClipperPoint64 *pts,
+                                        size_t len);
+
   /** Axis-aligned bounding rectangle in i64 space. Returned by
    *  clipper_path64_bounds / clipper_paths64_bounds; consumed by
    *  clipper_*_rect_clip and clipper_*_rect_clip_line. */

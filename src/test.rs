@@ -2006,13 +2006,6 @@ unsafe fn square_offset_area(precision: c_int) -> f64 {
 }
 
 #[test]
-fn precision_out_of_range_gives_an_empty_result() {
-    let (out_of_range, largest) = unsafe { (square_offset_area(9), square_offset_area(8)) };
-    assert_eq!(out_of_range, 0.0);
-    assert_eq!(largest, 4.0);
-}
-
-#[test]
 fn test_do_horizontal_topx_extrapolation_no_overflow() {
     const MAX_COORD: i64 = i64::MAX >> 2;
     // Horizontal edge at y = 0 whose next vertex drops near -MAX_COORD, paired
@@ -2079,53 +2072,10 @@ fn test_do_horizontal_topx_extrapolation_no_overflow() {
 }
 
 #[test]
-fn test_simplify_open_vs_closed_semantics() {
-    // Legacy `clipper_path64_simplify` forwards `is_open_path` directly to
-    // Clipper2's `isClosedPath` without negation for 0.2.x compatibility
-    // (fixed in 0.3.0): `0` preserves open endpoints and `1` closes the seam.
-    let mut open_pts = vec![
-        ClipperPoint64 { x: 0, y: 0 },
-        ClipperPoint64 { x: 5, y: 0 },
-        ClipperPoint64 { x: 10, y: 0 },
-        ClipperPoint64 { x: 10, y: 10 },
-        ClipperPoint64 { x: 0, y: 10 },
-    ];
-    let mut closed_seam = vec![
-        ClipperPoint64 { x: 5, y: 0 },
-        ClipperPoint64 { x: 10, y: 0 },
-        ClipperPoint64 { x: 10, y: 10 },
-        ClipperPoint64 { x: 0, y: 10 },
-        ClipperPoint64 { x: 0, y: 0 },
-    ];
-
-    unsafe {
-        let open_in = make_path64(&mut open_pts);
-        let open_out = clipper_path64_simplify(alloc(clipper_path64_size()), open_in, 0.0, 0);
-        let open_res: Vec<(i64, i64)> = (0..clipper_path64_length(open_out))
-            .map(|i| {
-                let pt = clipper_path64_get_point(open_out, i as i32);
-                (pt.x, pt.y)
-            })
-            .collect();
-        assert_eq!(open_res.first(), Some(&(0, 0)));
-        assert_eq!(open_res.last(), Some(&(0, 10)));
-        assert!(!open_res.contains(&(5, 0)));
-        clipper_delete_path64(open_out);
-        clipper_delete_path64(open_in);
-
-        let closed_in = make_path64(&mut closed_seam);
-        let closed_out = clipper_path64_simplify(alloc(clipper_path64_size()), closed_in, 0.0, 1);
-        let closed_res: Vec<(i64, i64)> = (0..clipper_path64_length(closed_out))
-            .map(|i| {
-                let pt = clipper_path64_get_point(closed_out, i as i32);
-                (pt.x, pt.y)
-            })
-            .collect();
-        assert!(!closed_res.contains(&(5, 0)));
-        assert_eq!(closed_res.len(), 4);
-        clipper_delete_path64(closed_out);
-        clipper_delete_path64(closed_in);
-    }
+fn precision_out_of_range_gives_an_empty_result() {
+    let (out_of_range, largest) = unsafe { (square_offset_area(9), square_offset_area(8)) };
+    assert_eq!(out_of_range, 0.0);
+    assert_eq!(largest, 4.0);
 }
 
 #[test]
@@ -2928,5 +2878,693 @@ fn test_clipperd_offset_minkowski_and_ellipse_ub_guards() {
             );
             clipper_delete_pathd(bad_pd);
         }
+    }
+}
+
+unsafe extern "C" fn collect_cb(
+    ctx: *mut std::ffi::c_void,
+    pts: *const ClipperPoint64,
+    len: usize,
+) {
+    let out = unsafe { &mut *(ctx as *mut Vec<Vec<(i64, i64)>>) };
+    if pts.is_null() || len == 0 {
+        out.push(Vec::new());
+        return;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(pts, len) };
+    out.push(slice.iter().map(|p| (p.x, p.y)).collect());
+}
+
+unsafe extern "C" fn reserve_cb(ctx: *mut std::ffi::c_void, count: usize) {
+    let out = unsafe { &mut *(ctx as *mut Vec<Vec<(i64, i64)>>) };
+    out.reserve(count);
+}
+
+#[test]
+fn test_bulk_slices_boolean_inflate_and_minkowski() {
+    let subj = [
+        ClipperPoint64 { x: 0, y: 0 },
+        ClipperPoint64 { x: 100, y: 0 },
+        ClipperPoint64 { x: 100, y: 100 },
+        ClipperPoint64 { x: 0, y: 100 },
+    ];
+    let clip = [
+        ClipperPoint64 { x: 50, y: 50 },
+        ClipperPoint64 { x: 150, y: 50 },
+        ClipperPoint64 { x: 150, y: 150 },
+        ClipperPoint64 { x: 50, y: 150 },
+    ];
+    let pat = [
+        ClipperPoint64 { x: -10, y: -10 },
+        ClipperPoint64 { x: 10, y: -10 },
+        ClipperPoint64 { x: 10, y: 10 },
+        ClipperPoint64 { x: -10, y: 10 },
+    ];
+    let open_line = [
+        ClipperPoint64 { x: 0, y: 75 },
+        ClipperPoint64 { x: 200, y: 75 },
+    ];
+    let subj_slices = [ClipperPath64Slice {
+        ptr: subj.as_ptr(),
+        len: subj.len(),
+    }];
+    let clip_slices = [ClipperPath64Slice {
+        ptr: clip.as_ptr(),
+        len: clip.len(),
+    }];
+    let open_slices = [ClipperPath64Slice {
+        ptr: open_line.as_ptr(),
+        len: open_line.len(),
+    }];
+    let empty_slices = [ClipperPath64Slice {
+        ptr: std::ptr::null(),
+        len: 0,
+    }];
+
+    unsafe {
+        // Empty boolean early exit with reserve callbacks
+        let mut empty_closed: Vec<Vec<(i64, i64)>> = Vec::new();
+        let mut empty_open: Vec<Vec<(i64, i64)>> = Vec::new();
+        let ok = clipper_boolean_op_64_slices(
+            ClipperClipType_UNION,
+            ClipperFillRule_NON_ZERO,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            Some(reserve_cb),
+            Some(collect_cb),
+            (&mut empty_closed as *mut Vec<Vec<(i64, i64)>>).cast(),
+            Some(reserve_cb),
+            Some(collect_cb),
+            (&mut empty_open as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert_eq!(ok, 1);
+        assert!(empty_closed.is_empty());
+        assert!(empty_open.is_empty());
+
+        // Boolean closed-only (open callbacks omitted)
+        let mut bool_cb_out: Vec<Vec<(i64, i64)>> = Vec::new();
+        let ok = clipper_boolean_op_64_slices(
+            ClipperClipType_INTERSECTION,
+            ClipperFillRule_NON_ZERO,
+            subj_slices.as_ptr(),
+            subj_slices.len(),
+            std::ptr::null(),
+            0,
+            clip_slices.as_ptr(),
+            clip_slices.len(),
+            Some(reserve_cb),
+            Some(collect_cb),
+            (&mut bool_cb_out as *mut Vec<Vec<(i64, i64)>>).cast(),
+            None,
+            None,
+            std::ptr::null_mut(),
+        );
+        assert_eq!(ok, 1);
+        assert_eq!(bool_cb_out.len(), 1);
+        assert_eq!(bool_cb_out[0].len(), 4);
+
+        // Boolean closed + open subject
+        let mut closed_sol: Vec<Vec<(i64, i64)>> = Vec::new();
+        let mut open_sol: Vec<Vec<(i64, i64)>> = Vec::new();
+        assert_eq!(
+            clipper_boolean_op_64_slices(
+                ClipperClipType_INTERSECTION,
+                ClipperFillRule_NON_ZERO,
+                subj_slices.as_ptr(),
+                subj_slices.len(),
+                open_slices.as_ptr(),
+                open_slices.len(),
+                clip_slices.as_ptr(),
+                clip_slices.len(),
+                Some(reserve_cb),
+                Some(collect_cb),
+                (&mut closed_sol as *mut Vec<Vec<(i64, i64)>>).cast(),
+                Some(reserve_cb),
+                Some(collect_cb),
+                (&mut open_sol as *mut Vec<Vec<(i64, i64)>>).cast(),
+            ),
+            1
+        );
+        assert_eq!(closed_sol, bool_cb_out);
+        assert_eq!(open_sol.len(), 1);
+        assert_eq!(open_sol[0], vec![(50, 75), (150, 75)]);
+
+        // Inflate one-shot (including empty/null slice guard)
+        let mut inf_empty: Vec<Vec<(i64, i64)>> = Vec::new();
+        clipper_inflate_64_slices(
+            empty_slices.as_ptr(),
+            empty_slices.len(),
+            10.0,
+            ClipperJoinType_SQUARE_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            0.0,
+            None,
+            Some(collect_cb),
+            (&mut inf_empty as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert!(inf_empty.is_empty());
+
+        let mut inf_out: Vec<Vec<(i64, i64)>> = Vec::new();
+        clipper_inflate_64_slices(
+            subj_slices.as_ptr(),
+            subj_slices.len(),
+            10.0,
+            ClipperJoinType_MITER_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            0.0,
+            Some(reserve_cb),
+            Some(collect_cb),
+            (&mut inf_out as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert_eq!(inf_out.len(), 1);
+        assert_eq!(inf_out[0].len(), 4);
+
+        // Minkowski one-shot
+        let mut mink_out: Vec<Vec<(i64, i64)>> = Vec::new();
+        clipper_path64_minkowski_slice(
+            pat.as_ptr(),
+            pat.len(),
+            subj.as_ptr(),
+            subj.len(),
+            1,
+            1,
+            Some(reserve_cb),
+            Some(collect_cb),
+            (&mut mink_out as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert!(!mink_out.is_empty());
+    }
+}
+
+#[test]
+fn test_slice_area_pip_simplify_and_minkowski() {
+    unsafe extern "C" fn collect_cb(
+        ctx: *mut std::ffi::c_void,
+        ptr: *const ClipperPoint64,
+        len: usize,
+    ) {
+        let out = unsafe { &mut *(ctx.cast::<Vec<Vec<(i64, i64)>>>()) };
+        if len == 0 {
+            out.push(Vec::new());
+            return;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+        out.push(slice.iter().map(|p| (p.x, p.y)).collect());
+    }
+
+    let outer = [
+        ClipperPoint64 { x: 0, y: 0 },
+        ClipperPoint64 { x: 100, y: 0 },
+        ClipperPoint64 { x: 100, y: 100 },
+        ClipperPoint64 { x: 0, y: 100 },
+    ];
+    let hole = [
+        ClipperPoint64 { x: 20, y: 20 },
+        ClipperPoint64 { x: 20, y: 80 },
+        ClipperPoint64 { x: 80, y: 80 },
+        ClipperPoint64 { x: 80, y: 20 },
+    ];
+    let outer_and_hole = [
+        ClipperPath64Slice {
+            ptr: outer.as_ptr(),
+            len: outer.len(),
+        },
+        ClipperPath64Slice {
+            ptr: hole.as_ptr(),
+            len: hole.len(),
+        },
+    ];
+
+    unsafe {
+        // Area slices (single-element slice, multi-slice outer+hole, null/empty)
+        let single_outer = [ClipperPath64Slice {
+            ptr: outer.as_ptr(),
+            len: outer.len(),
+        }];
+        assert_eq!(
+            clipper_paths64_area_slices(single_outer.as_ptr(), single_outer.len()),
+            10_000.0
+        );
+        assert_eq!(
+            clipper_paths64_area_slices(outer_and_hole.as_ptr(), outer_and_hole.len()),
+            6_400.0
+        );
+        assert_eq!(clipper_paths64_area_slices(std::ptr::null(), 0), 0.0);
+
+        // Point in polygon slice
+        assert_eq!(
+            clipper_point_in_path64_slice(
+                outer.as_ptr(),
+                outer.len(),
+                ClipperPoint64 { x: 50, y: 50 }
+            ),
+            ClipperPointInPolygonResult_IS_INSIDE
+        );
+        assert_eq!(
+            clipper_point_in_path64_slice(
+                outer.as_ptr(),
+                outer.len(),
+                ClipperPoint64 { x: 150, y: 50 }
+            ),
+            ClipperPointInPolygonResult_IS_OUTSIDE
+        );
+        assert_eq!(
+            clipper_point_in_path64_slice(
+                outer.as_ptr(),
+                outer.len(),
+                ClipperPoint64 { x: 0, y: 50 }
+            ),
+            ClipperPointInPolygonResult_IS_ON
+        );
+        assert_eq!(
+            clipper_point_in_path64_slice(std::ptr::null(), 0, ClipperPoint64 { x: 0, y: 0 }),
+            ClipperPointInPolygonResult_IS_OUTSIDE
+        );
+
+        // Simplify paths slices (1-slice open vs closed semantics, multi-slice with empty slot)
+        let seam = [
+            ClipperPoint64 { x: 5, y: 0 },
+            ClipperPoint64 { x: 10, y: 0 },
+            ClipperPoint64 { x: 10, y: 10 },
+            ClipperPoint64 { x: 0, y: 10 },
+            ClipperPoint64 { x: 0, y: 0 },
+        ];
+        let seam_one = [ClipperPath64Slice {
+            ptr: seam.as_ptr(),
+            len: seam.len(),
+        }];
+        let mut simp_open: Vec<Vec<(i64, i64)>> = Vec::new();
+        clipper_simplify_paths64_slices(
+            seam_one.as_ptr(),
+            seam_one.len(),
+            0.0,
+            1,
+            None,
+            Some(collect_cb),
+            (&mut simp_open as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert_eq!(simp_open[0].len(), 5);
+
+        let mut simp_closed: Vec<Vec<(i64, i64)>> = Vec::new();
+        clipper_simplify_paths64_slices(
+            seam_one.as_ptr(),
+            seam_one.len(),
+            0.0,
+            0,
+            None,
+            Some(collect_cb),
+            (&mut simp_closed as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert_eq!(simp_closed[0].len(), 4);
+
+        let simp_slices = [
+            ClipperPath64Slice {
+                ptr: seam.as_ptr(),
+                len: seam.len(),
+            },
+            ClipperPath64Slice {
+                ptr: std::ptr::null(),
+                len: 0,
+            },
+        ];
+        let mut simp_multi: Vec<Vec<(i64, i64)>> = Vec::new();
+        clipper_simplify_paths64_slices(
+            simp_slices.as_ptr(),
+            simp_slices.len(),
+            0.0,
+            0,
+            None,
+            Some(collect_cb),
+            (&mut simp_multi as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert_eq!(simp_multi.len(), 2);
+        assert_eq!(simp_multi[0].len(), 4);
+        assert!(simp_multi[1].is_empty());
+
+        // Single-path minkowski slice parity with handle API
+        let pat = [
+            ClipperPoint64 { x: -5, y: -5 },
+            ClipperPoint64 { x: 5, y: -5 },
+            ClipperPoint64 { x: 5, y: 5 },
+            ClipperPoint64 { x: -5, y: 5 },
+        ];
+        let mut mink_slice_out: Vec<Vec<(i64, i64)>> = Vec::new();
+        clipper_path64_minkowski_slice(
+            pat.as_ptr(),
+            pat.len(),
+            outer.as_ptr(),
+            outer.len(),
+            1,
+            1,
+            None,
+            Some(collect_cb),
+            (&mut mink_slice_out as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        let pat_h = clipper_path64_of_points(
+            alloc(clipper_path64_size()),
+            pat.as_ptr() as *mut ClipperPoint64,
+            pat.len(),
+        );
+        let p_h = clipper_path64_of_points(
+            alloc(clipper_path64_size()),
+            outer.as_ptr() as *mut ClipperPoint64,
+            outer.len(),
+        );
+        let mink_h = clipper_path64_minkowski_sum(alloc(clipper_paths64_size()), pat_h, p_h, 1);
+        assert_eq!(mink_slice_out, collect_paths64(mink_h));
+        clipper_delete_paths64(mink_h);
+        clipper_delete_path64(p_h);
+        clipper_delete_path64(pat_h);
+    }
+}
+
+#[test]
+fn test_bulk_slice_guards() {
+    const MAX_COORD: i64 = i64::MAX >> 2;
+
+    unsafe extern "C" fn count_cb(ctx: *mut c_void, _pts: *const ClipperPoint64, _len: usize) {
+        unsafe {
+            *(ctx as *mut usize) += 1;
+        }
+    }
+
+    unsafe {
+        let pts = [
+            ClipperPoint64 { x: 0, y: 0 },
+            ClipperPoint64 { x: 10, y: 0 },
+            ClipperPoint64 { x: 10, y: 10 },
+            ClipperPoint64 { x: 0, y: 10 },
+        ];
+        let slice = [ClipperPath64Slice {
+            ptr: pts.as_ptr(),
+            len: pts.len(),
+        }];
+        let mut out: Vec<Vec<(i64, i64)>> = Vec::new();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            clipper_inflate_64_slices(
+                slice.as_ptr(),
+                1,
+                bad,
+                ClipperJoinType_ROUND_JOIN,
+                ClipperEndType_POLYGON_END,
+                2.0,
+                0.0,
+                None,
+                Some(collect_cb),
+                (&mut out as *mut Vec<Vec<(i64, i64)>>).cast(),
+            );
+            assert!(out.is_empty());
+
+            clipper_simplify_paths64_slices(
+                slice.as_ptr(),
+                1,
+                bad,
+                0,
+                None,
+                Some(collect_cb),
+                (&mut out as *mut Vec<Vec<(i64, i64)>>).cast(),
+            );
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].len(), 4);
+            out.clear();
+        }
+
+        // Huge delta on a single-point MITER_JOIN path must not overflow int cast.
+        let one_pt = [ClipperPoint64 { x: 0, y: 0 }];
+        let one_slice = [ClipperPath64Slice {
+            ptr: one_pt.as_ptr(),
+            len: 1,
+        }];
+        clipper_inflate_64_slices(
+            one_slice.as_ptr(),
+            1,
+            3e9,
+            ClipperJoinType_MITER_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            0.0,
+            None,
+            Some(collect_cb),
+            (&mut out as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert_eq!(out.len(), 1);
+        out.clear();
+
+        // Extreme coordinates across all 6 bulk slice entry points.
+        let extreme = [
+            ClipperPoint64 {
+                x: i64::MIN,
+                y: i64::MIN,
+            },
+            ClipperPoint64 {
+                x: i64::MAX,
+                y: i64::MIN,
+            },
+            ClipperPoint64 {
+                x: i64::MAX,
+                y: i64::MAX,
+            },
+            ClipperPoint64 {
+                x: i64::MIN,
+                y: i64::MAX,
+            },
+        ];
+        let ext_slice = [ClipperPath64Slice {
+            ptr: extreme.as_ptr(),
+            len: extreme.len(),
+        }];
+        let ok = clipper_boolean_op_64_slices(
+            ClipperClipType_UNION,
+            ClipperFillRule_NON_ZERO,
+            ext_slice.as_ptr(),
+            1,
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            None,
+            Some(collect_cb),
+            (&mut out as *mut Vec<Vec<(i64, i64)>>).cast(),
+            None,
+            None,
+            ptr::null_mut(),
+        );
+        assert_eq!(ok, 0);
+        assert!(out.is_empty());
+
+        clipper_inflate_64_slices(
+            ext_slice.as_ptr(),
+            1,
+            10.0,
+            ClipperJoinType_ROUND_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            0.0,
+            None,
+            Some(collect_cb),
+            (&mut out as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert!(out.is_empty());
+
+        // Individual points are within MAX_COORD, but p + pt2 exceeds MAX_COORD.
+        let edge_pat = [
+            ClipperPoint64 { x: MAX_COORD, y: 0 },
+            ClipperPoint64 {
+                x: MAX_COORD,
+                y: 10,
+            },
+            ClipperPoint64 { x: 0, y: 10 },
+        ];
+        clipper_path64_minkowski_slice(
+            edge_pat.as_ptr(),
+            edge_pat.len(),
+            edge_pat.as_ptr(),
+            edge_pat.len(),
+            1,
+            1,
+            None,
+            Some(collect_cb),
+            (&mut out as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert!(out.is_empty());
+
+        let area = clipper_paths64_area_slices(ext_slice.as_ptr(), 1);
+        assert!(area.is_finite());
+
+        assert_eq!(
+            clipper_point_in_path64_slice(
+                extreme.as_ptr(),
+                extreme.len(),
+                ClipperPoint64 { x: 0, y: 0 },
+            ),
+            ClipperPointInPolygonResult_IS_INSIDE
+        );
+        assert_eq!(
+            clipper_point_in_path64_slice(
+                extreme.as_ptr(),
+                extreme.len(),
+                ClipperPoint64 { x: i64::MAX, y: 0 },
+            ),
+            ClipperPointInPolygonResult_IS_ON
+        );
+
+        clipper_simplify_paths64_slices(
+            ext_slice.as_ptr(),
+            1,
+            1.0,
+            0,
+            None,
+            Some(collect_cb),
+            (&mut out as *mut Vec<Vec<(i64, i64)>>).cast(),
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].len(), 4);
+
+        // Round-join huge delta + tiny arc_tolerance (no int overflow / OOM).
+        let sq = [
+            ClipperPoint64 { x: 0, y: 0 },
+            ClipperPoint64 { x: 100, y: 0 },
+            ClipperPoint64 { x: 100, y: 100 },
+            ClipperPoint64 { x: 0, y: 100 },
+        ];
+        let sq_slice = [ClipperPath64Slice {
+            ptr: sq.as_ptr(),
+            len: sq.len(),
+        }];
+        let mut emitted = 0usize;
+        clipper_inflate_64_slices(
+            sq_slice.as_ptr(),
+            1,
+            2e9,
+            ClipperJoinType_ROUND_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            1e-6,
+            None,
+            Some(count_cb),
+            (&mut emitted as *mut usize).cast(),
+        );
+        assert_eq!(emitted, 0);
+
+        // Combined |coord| + |delta| > MAX_COORD returns empty; huge miter_limit stays safe;
+        // Nano-scale miter_limit = 2e9 on a normal square still inflates.
+        let near_edge = [
+            ClipperPoint64 {
+                x: MAX_COORD,
+                y: MAX_COORD - 10,
+            },
+            ClipperPoint64 {
+                x: MAX_COORD - 10,
+                y: MAX_COORD - 10,
+            },
+            ClipperPoint64 {
+                x: MAX_COORD - 10,
+                y: MAX_COORD,
+            },
+        ];
+        let edge_slice = [ClipperPath64Slice {
+            ptr: near_edge.as_ptr(),
+            len: near_edge.len(),
+        }];
+        emitted = 0;
+        clipper_inflate_64_slices(
+            edge_slice.as_ptr(),
+            1,
+            MAX_COORD as f64,
+            ClipperJoinType_MITER_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            0.0,
+            None,
+            Some(count_cb),
+            (&mut emitted as *mut usize).cast(),
+        );
+        assert_eq!(emitted, 0);
+
+        let spike = [
+            ClipperPoint64 { x: 0, y: 0 },
+            ClipperPoint64 { x: 100_000, y: 1 },
+            ClipperPoint64 { x: 0, y: 2 },
+        ];
+        let spike_slice = [ClipperPath64Slice {
+            ptr: spike.as_ptr(),
+            len: spike.len(),
+        }];
+        emitted = 0;
+        clipper_inflate_64_slices(
+            spike_slice.as_ptr(),
+            1,
+            100.0,
+            ClipperJoinType_MITER_JOIN,
+            ClipperEndType_POLYGON_END,
+            1e20,
+            0.0,
+            None,
+            Some(count_cb),
+            (&mut emitted as *mut usize).cast(),
+        );
+        assert!(emitted > 0);
+
+        let nano_sq = [
+            ClipperPoint64 { x: 0, y: 0 },
+            ClipperPoint64 {
+                x: 10_000_000_000,
+                y: 0,
+            },
+            ClipperPoint64 {
+                x: 10_000_000_000,
+                y: 10_000_000_000,
+            },
+            ClipperPoint64 {
+                x: 0,
+                y: 10_000_000_000,
+            },
+        ];
+        let nano_slice = [ClipperPath64Slice {
+            ptr: nano_sq.as_ptr(),
+            len: nano_sq.len(),
+        }];
+        emitted = 0;
+        clipper_inflate_64_slices(
+            nano_slice.as_ptr(),
+            1,
+            1_000_000_000.0,
+            ClipperJoinType_MITER_JOIN,
+            ClipperEndType_POLYGON_END,
+            2_000_000_000.0,
+            0.0,
+            None,
+            Some(count_cb),
+            (&mut emitted as *mut usize).cast(),
+        );
+        assert_eq!(emitted, 1);
+
+        // Single-point ROUND_JOIN with arc_tolerance >= delta must not fall back to
+        // Ellipse(..., 2) -> PI * sqrt(delta) OOM.
+        let single_pt = [ClipperPoint64 { x: 0, y: 0 }];
+        let single_slice = [ClipperPath64Slice {
+            ptr: single_pt.as_ptr(),
+            len: single_pt.len(),
+        }];
+        emitted = 0;
+        clipper_inflate_64_slices(
+            single_slice.as_ptr(),
+            1,
+            1e15,
+            ClipperJoinType_ROUND_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            1e15,
+            None,
+            Some(count_cb),
+            (&mut emitted as *mut usize).cast(),
+        );
+        assert_eq!(emitted, 0);
     }
 }

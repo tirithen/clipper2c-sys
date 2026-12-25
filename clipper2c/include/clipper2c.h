@@ -660,6 +660,38 @@ void clipper_delete_clipperoffset(ClipperClipperOffset *p);
 void clipper_delete_svgwriter(ClipperSvgWriter *p);
 void clipper_delete_svgreader(ClipperSvgReader *p);
 
+// Bulk slice and stack-allocated one-shot 64-bit operations
+
+int clipper_boolean_op_64_slices(
+    ClipperClipType ct, ClipperFillRule fr,
+    const ClipperPath64Slice *subjects, size_t len_subjects,
+    const ClipperPath64Slice *open_subjects, size_t len_open_subjects,
+    const ClipperPath64Slice *clips, size_t len_clips,
+    ClipperReserveCallback closed_reserve, ClipperPath64Callback closed_cb,
+    void *closed_ctx, ClipperReserveCallback open_reserve,
+    ClipperPath64Callback open_cb, void *open_ctx);
+void clipper_inflate_64_slices(const ClipperPath64Slice *paths,
+                               size_t len_paths, double delta,
+                               ClipperJoinType jt, ClipperEndType et,
+                               double miter_limit, double arc_tolerance,
+                               ClipperReserveCallback reserve_cb,
+                               ClipperPath64Callback cb, void *ctx);
+void clipper_path64_minkowski_slice(const ClipperPoint64 *pat_ptr,
+                                    size_t pat_len,
+                                    const ClipperPoint64 *path_ptr,
+                                    size_t path_len, int is_sum, int is_closed,
+                                    ClipperReserveCallback reserve_cb,
+                                    ClipperPath64Callback cb, void *ctx);
+double clipper_paths64_area_slices(const ClipperPath64Slice *slices,
+                                   size_t len_slices);
+ClipperPointInPolygonResult clipper_point_in_path64_slice(
+    const ClipperPoint64 *pts, size_t len, ClipperPoint64 pt);
+void clipper_simplify_paths64_slices(const ClipperPath64Slice *slices,
+                                     size_t len_slices, double epsilon,
+                                     int is_open,
+                                     ClipperReserveCallback reserve_cb,
+                                     ClipperPath64Callback cb, void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

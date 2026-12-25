@@ -79,6 +79,7 @@ fn main() {
     }
     glue_build
         .files([
+            "clipper2c/src/bulk.cpp",
             "clipper2c/src/clipper2c.cpp",
             "clipper2c/src/clipper64.cpp",
             "clipper2c/src/clipperd.cpp",
@@ -112,6 +113,9 @@ fn main() {
             .allowlist_type("ClipperPaths64")
             .allowlist_type("ClipperPolyTree64")
             .allowlist_type("ClipperPoint64")
+            .allowlist_type("ClipperPath64Slice")
+            .allowlist_type("ClipperReserveCallback")
+            .allowlist_type("ClipperPath64Callback")
             .allowlist_type("ClipperFillRule")
             .allowlist_type("ClipperClipType")
             .allowlist_type("ClipperPathType")
@@ -250,6 +254,13 @@ fn main() {
             .allowlist_function("clipper_paths64_minkowski_diff")
             .allowlist_function("clipper_pathsd_minkowski_sum")
             .allowlist_function("clipper_pathsd_minkowski_diff")
+            // Bulk slice and one-shot 64-bit operations
+            .allowlist_function("clipper_boolean_op_64_slices")
+            .allowlist_function("clipper_inflate_64_slices")
+            .allowlist_function("clipper_path64_minkowski_slice")
+            .allowlist_function("clipper_paths64_area_slices")
+            .allowlist_function("clipper_point_in_path64_slice")
+            .allowlist_function("clipper_simplify_paths64_slices")
             // Memory allocation
             .allowlist_function("clipper_allocate")
             .size_t_is_usize(true);
