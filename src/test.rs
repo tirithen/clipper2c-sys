@@ -2006,6 +2006,13 @@ unsafe fn square_offset_area(precision: c_int) -> f64 {
 }
 
 #[test]
+fn precision_out_of_range_gives_an_empty_result() {
+    let (out_of_range, largest) = unsafe { (square_offset_area(9), square_offset_area(8)) };
+    assert_eq!(out_of_range, 0.0);
+    assert_eq!(largest, 4.0);
+}
+
+#[test]
 fn test_do_horizontal_topx_extrapolation_no_overflow() {
     const MAX_COORD: i64 = i64::MAX >> 2;
     // Horizontal edge at y = 0 whose next vertex drops near -MAX_COORD, paired
@@ -2072,10 +2079,53 @@ fn test_do_horizontal_topx_extrapolation_no_overflow() {
 }
 
 #[test]
-fn precision_out_of_range_gives_an_empty_result() {
-    let (out_of_range, largest) = unsafe { (square_offset_area(9), square_offset_area(8)) };
-    assert_eq!(out_of_range, 0.0);
-    assert_eq!(largest, 4.0);
+fn test_simplify_open_vs_closed_semantics() {
+    // Legacy `clipper_path64_simplify` forwards `is_open_path` directly to
+    // Clipper2's `isClosedPath` without negation for 0.2.x compatibility
+    // (fixed in 0.3.0): `0` preserves open endpoints and `1` closes the seam.
+    let mut open_pts = vec![
+        ClipperPoint64 { x: 0, y: 0 },
+        ClipperPoint64 { x: 5, y: 0 },
+        ClipperPoint64 { x: 10, y: 0 },
+        ClipperPoint64 { x: 10, y: 10 },
+        ClipperPoint64 { x: 0, y: 10 },
+    ];
+    let mut closed_seam = vec![
+        ClipperPoint64 { x: 5, y: 0 },
+        ClipperPoint64 { x: 10, y: 0 },
+        ClipperPoint64 { x: 10, y: 10 },
+        ClipperPoint64 { x: 0, y: 10 },
+        ClipperPoint64 { x: 0, y: 0 },
+    ];
+
+    unsafe {
+        let open_in = make_path64(&mut open_pts);
+        let open_out = clipper_path64_simplify(alloc(clipper_path64_size()), open_in, 0.0, 0);
+        let open_res: Vec<(i64, i64)> = (0..clipper_path64_length(open_out))
+            .map(|i| {
+                let pt = clipper_path64_get_point(open_out, i as i32);
+                (pt.x, pt.y)
+            })
+            .collect();
+        assert_eq!(open_res.first(), Some(&(0, 0)));
+        assert_eq!(open_res.last(), Some(&(0, 10)));
+        assert!(!open_res.contains(&(5, 0)));
+        clipper_delete_path64(open_out);
+        clipper_delete_path64(open_in);
+
+        let closed_in = make_path64(&mut closed_seam);
+        let closed_out = clipper_path64_simplify(alloc(clipper_path64_size()), closed_in, 0.0, 1);
+        let closed_res: Vec<(i64, i64)> = (0..clipper_path64_length(closed_out))
+            .map(|i| {
+                let pt = clipper_path64_get_point(closed_out, i as i32);
+                (pt.x, pt.y)
+            })
+            .collect();
+        assert!(!closed_res.contains(&(5, 0)));
+        assert_eq!(closed_res.len(), 4);
+        clipper_delete_path64(closed_out);
+        clipper_delete_path64(closed_in);
+    }
 }
 
 #[test]

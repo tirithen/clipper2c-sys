@@ -97,7 +97,7 @@ pub const ClipperClipType_INTERSECTION: ClipperClipType = 1;
 pub const ClipperClipType_UNION: ClipperClipType = 2;
 pub const ClipperClipType_DIFFERENCE: ClipperClipType = 3;
 pub const ClipperClipType_XOR: ClipperClipType = 4;
-#[doc = " Boolean operation kind. NONE is the sentinel default for an\n  unconfigured engine — passing it to clipper_*_execute is undefined.\n  Use INTERSECTION / UNION / DIFFERENCE / XOR for the standard four\n  set operations."]
+#[doc = " Boolean operation kind. NONE maps to Clipper2's NoClip, which is a\n  no-op returning an empty solution. Use INTERSECTION / UNION /\n  DIFFERENCE / XOR for the standard four set operations."]
 pub type ClipperClipType = ::std::os::raw::c_uint;
 pub const ClipperPathType_SUBJECT: ClipperPathType = 0;
 pub const ClipperPathType_CLIP: ClipperPathType = 1;
@@ -209,12 +209,14 @@ unsafe extern "C" {
     pub fn clipper_pathd_length(path: *mut ClipperPathD) -> usize;
 }
 unsafe extern "C" {
+    #[doc = " Return the vertex at `idx` in `path`.\n\n Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating\n indices above `INT_MAX`) and is not bounds-checked; passing a negative or\n out-of-range index is undefined behavior. Index parameters will switch to\n `size_t` in 0.3.0."]
     pub fn clipper_path64_get_point(
         path: *mut ClipperPath64,
         idx: ::std::os::raw::c_int,
     ) -> ClipperPoint64;
 }
 unsafe extern "C" {
+    #[doc = " Return the vertex at `idx` in `path`.\n\n Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating\n indices above `INT_MAX`) and is not bounds-checked; passing a negative or\n out-of-range index is undefined behavior. Index parameters will switch to\n `size_t` in 0.3.0."]
     pub fn clipper_pathd_get_point(
         path: *mut ClipperPathD,
         idx: ::std::os::raw::c_int,
@@ -227,18 +229,21 @@ unsafe extern "C" {
     pub fn clipper_pathsd_length(paths: *mut ClipperPathsD) -> usize;
 }
 unsafe extern "C" {
+    #[doc = " Return the number of vertices in the path at `idx`.\n\n Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating\n indices above `INT_MAX`) and is not bounds-checked; passing a negative or\n out-of-range index is undefined behavior. Index parameters will switch to\n `size_t` in 0.3.0."]
     pub fn clipper_paths64_path_length(
         paths: *mut ClipperPaths64,
         idx: ::std::os::raw::c_int,
     ) -> usize;
 }
 unsafe extern "C" {
+    #[doc = " Return the number of vertices in the path at `idx`.\n\n Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating\n indices above `INT_MAX`) and is not bounds-checked; passing a negative or\n out-of-range index is undefined behavior. Index parameters will switch to\n `size_t` in 0.3.0."]
     pub fn clipper_pathsd_path_length(
         paths: *mut ClipperPathsD,
         idx: ::std::os::raw::c_int,
     ) -> usize;
 }
 unsafe extern "C" {
+    #[doc = " Copy the path at `idx` into `mem` as a placement-new `ClipperPath64`.\n\n Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating\n indices above `INT_MAX`) and is not bounds-checked; passing a negative or\n out-of-range index is undefined behavior. Index parameters will switch to\n `size_t` in 0.3.0."]
     pub fn clipper_paths64_get_path(
         mem: *mut ::std::os::raw::c_void,
         paths: *mut ClipperPaths64,
@@ -246,6 +251,7 @@ unsafe extern "C" {
     ) -> *mut ClipperPath64;
 }
 unsafe extern "C" {
+    #[doc = " Copy the path at `idx` into `mem` as a placement-new `ClipperPathD`.\n\n Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating\n indices above `INT_MAX`) and is not bounds-checked; passing a negative or\n out-of-range index is undefined behavior. Index parameters will switch to\n `size_t` in 0.3.0."]
     pub fn clipper_pathsd_get_path(
         mem: *mut ::std::os::raw::c_void,
         paths: *mut ClipperPathsD,
@@ -253,6 +259,7 @@ unsafe extern "C" {
     ) -> *mut ClipperPathD;
 }
 unsafe extern "C" {
+    #[doc = " Return the vertex at `point_idx` in the path at `path_idx`.\n\n Known limitation (fixed in 0.3.0): `path_idx` and `point_idx` are signed\n `int` (truncating indices above `INT_MAX`) and are not bounds-checked;\n passing a negative or out-of-range index is undefined behavior. Index\n parameters will switch to `size_t` in 0.3.0."]
     pub fn clipper_paths64_get_point(
         paths: *mut ClipperPaths64,
         path_idx: ::std::os::raw::c_int,
@@ -260,6 +267,7 @@ unsafe extern "C" {
     ) -> ClipperPoint64;
 }
 unsafe extern "C" {
+    #[doc = " Return the vertex at `point_idx` in the path at `path_idx`.\n\n Known limitation (fixed in 0.3.0): `path_idx` and `point_idx` are signed\n `int` (truncating indices above `INT_MAX`) and are not bounds-checked;\n passing a negative or out-of-range index is undefined behavior. Index\n parameters will switch to `size_t` in 0.3.0."]
     pub fn clipper_pathsd_get_point(
         paths: *mut ClipperPathsD,
         path_idx: ::std::os::raw::c_int,
@@ -267,6 +275,7 @@ unsafe extern "C" {
     ) -> ClipperPointD;
 }
 unsafe extern "C" {
+    #[doc = " Simplify a `ClipperPath64` with tolerance `epsilon`.\n\n Known bug (fixed in 0.3.0): `is_open_path` is forwarded directly to\n Clipper2's `isClosedPath` parameter without negation (`0` simplifies as an\n open path; non-zero simplifies as a closed path). This behavior is preserved\n across `0.2.x` for backwards compatibility and will be fixed in 0.3.0. For\n 64-bit paths, `clipper_simplify_paths64_slices` uses the documented polarity\n (`0` = closed, non-zero = open)."]
     pub fn clipper_path64_simplify(
         mem: *mut ::std::os::raw::c_void,
         path: *mut ClipperPath64,
@@ -275,6 +284,7 @@ unsafe extern "C" {
     ) -> *mut ClipperPath64;
 }
 unsafe extern "C" {
+    #[doc = " Simplify a `ClipperPathD` with tolerance `epsilon`.\n\n Known bug (fixed in 0.3.0): `is_open_path` is forwarded directly to\n Clipper2's `isClosedPath` parameter without negation (`0` simplifies as an\n open path; non-zero simplifies as a closed path). This behavior is preserved\n across `0.2.x` for backwards compatibility and will be fixed in 0.3.0."]
     pub fn clipper_pathd_simplify(
         mem: *mut ::std::os::raw::c_void,
         path: *mut ClipperPathD,
@@ -283,6 +293,7 @@ unsafe extern "C" {
     ) -> *mut ClipperPathD;
 }
 unsafe extern "C" {
+    #[doc = " Simplify a `ClipperPaths64` with tolerance `epsilon`.\n\n Known bug (fixed in 0.3.0): `is_open_paths` is forwarded directly to\n Clipper2's `isClosedPath` parameter without negation (`0` simplifies as an\n open path; non-zero simplifies as a closed path). This behavior is preserved\n across `0.2.x` for backwards compatibility and will be fixed in 0.3.0. For\n 64-bit paths, `clipper_simplify_paths64_slices` uses the documented polarity\n (`0` = closed, non-zero = open)."]
     pub fn clipper_paths64_simplify(
         mem: *mut ::std::os::raw::c_void,
         paths: *mut ClipperPaths64,
@@ -291,6 +302,7 @@ unsafe extern "C" {
     ) -> *mut ClipperPaths64;
 }
 unsafe extern "C" {
+    #[doc = " Simplify a `ClipperPathsD` with tolerance `epsilon`.\n\n Known bug (fixed in 0.3.0): `is_open_paths` is forwarded directly to\n Clipper2's `isClosedPath` parameter without negation (`0` simplifies as an\n open path; non-zero simplifies as a closed path). This behavior is preserved\n across `0.2.x` for backwards compatibility and will be fixed in 0.3.0."]
     pub fn clipper_pathsd_simplify(
         mem: *mut ::std::os::raw::c_void,
         paths: *mut ClipperPathsD,
@@ -778,7 +790,7 @@ unsafe extern "C" {
     pub fn clipper_delete_clipperoffset(p: *mut ClipperClipperOffset);
 }
 unsafe extern "C" {
-    #[doc = " Bulk slice and stack-allocated one-shot 64-bit operations"]
+    #[doc = " Run a one-shot boolean operation over borrowed 64-bit path slices without\n allocating C++ handle objects. Closed output paths (and optional open output\n paths when `open_cb` is non-null) are emitted synchronously via callbacks.\n Returns 1 on success and 0 on failure."]
     pub fn clipper_boolean_op_64_slices(
         ct: ClipperClipType,
         fr: ClipperFillRule,
@@ -797,6 +809,7 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
+    #[doc = " Offset borrowed 64-bit path slices in one shot without allocating C++ handle\n objects, emitting output paths synchronously via callbacks. Non-finite\n parameters or out-of-range inputs emit no paths."]
     pub fn clipper_inflate_64_slices(
         paths: *const ClipperPath64Slice,
         len_paths: usize,
@@ -811,6 +824,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
+    #[doc = " Sweep `pat_ptr[..pat_len]` along `path_ptr[..path_len]` using Minkowski sum\n (`is_sum != 0`) or difference (`is_sum == 0`), treating the path as closed\n when `is_closed != 0`. Emits output paths synchronously via callbacks."]
     pub fn clipper_path64_minkowski_slice(
         pat_ptr: *const ClipperPoint64,
         pat_len: usize,
@@ -824,10 +838,12 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
+    #[doc = " Return the combined signed area of borrowed 64-bit path slices without\n allocating C++ handle objects."]
     pub fn clipper_paths64_area_slices(slices: *const ClipperPath64Slice, len_slices: usize)
     -> f64;
 }
 unsafe extern "C" {
+    #[doc = " Test whether `pt` lies inside, outside, or on the boundary of the borrowed\n 64-bit path `pts[..len]`."]
     pub fn clipper_point_in_path64_slice(
         pts: *const ClipperPoint64,
         len: usize,
@@ -835,6 +851,7 @@ unsafe extern "C" {
     ) -> ClipperPointInPolygonResult;
 }
 unsafe extern "C" {
+    #[doc = " Simplify a slice of borrowed 64-bit paths and emit results via `cb`.\n\n `is_open` uses the documented polarity (`0` = closed, non-zero = open),\n unlike the legacy `clipper_*_simplify` wrappers which preserve the inverted\n `0.2.x` polarity until 0.3.0."]
     pub fn clipper_simplify_paths64_slices(
         slices: *const ClipperPath64Slice,
         len_slices: usize,

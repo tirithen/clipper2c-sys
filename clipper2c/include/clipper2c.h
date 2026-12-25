@@ -144,7 +144,23 @@ void clipper_paths64_reserve(ClipperPaths64 *paths, size_t size);
 
 size_t clipper_path64_length(ClipperPath64 *path);
 size_t clipper_pathd_length(ClipperPathD *path);
+/**
+ * Return the vertex at `idx` in `path`.
+ *
+ * Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating
+ * indices above `INT_MAX`) and is not bounds-checked; passing a negative or
+ * out-of-range index is undefined behavior. Index parameters will switch to
+ * `size_t` in 0.3.0.
+ */
 ClipperPoint64 clipper_path64_get_point(ClipperPath64 *path, int idx);
+/**
+ * Return the vertex at `idx` in `path`.
+ *
+ * Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating
+ * indices above `INT_MAX`) and is not bounds-checked; passing a negative or
+ * out-of-range index is undefined behavior. Index parameters will switch to
+ * `size_t` in 0.3.0.
+ */
 ClipperPointD clipper_pathd_get_point(ClipperPathD *path, int idx);
 ClipperPoint64 *clipper_path64_to_points(void *mem, ClipperPath64 *path);
 ClipperPointD *clipper_pathd_to_points(void *mem, ClipperPathD *path);
@@ -152,13 +168,61 @@ size_t clipper_paths64_length(ClipperPaths64 *paths);
 size_t clipper_pathsd_length(ClipperPathsD *paths);
 size_t *clipper_paths64_lengths(void *mem, ClipperPaths64 *paths);
 size_t *clipper_pathsd_lengths(void *mem, ClipperPathsD *paths);
+/**
+ * Return the number of vertices in the path at `idx`.
+ *
+ * Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating
+ * indices above `INT_MAX`) and is not bounds-checked; passing a negative or
+ * out-of-range index is undefined behavior. Index parameters will switch to
+ * `size_t` in 0.3.0.
+ */
 size_t clipper_paths64_path_length(ClipperPaths64 *paths, int idx);
+/**
+ * Return the number of vertices in the path at `idx`.
+ *
+ * Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating
+ * indices above `INT_MAX`) and is not bounds-checked; passing a negative or
+ * out-of-range index is undefined behavior. Index parameters will switch to
+ * `size_t` in 0.3.0.
+ */
 size_t clipper_pathsd_path_length(ClipperPathsD *paths, int idx);
+/**
+ * Copy the path at `idx` into `mem` as a placement-new `ClipperPath64`.
+ *
+ * Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating
+ * indices above `INT_MAX`) and is not bounds-checked; passing a negative or
+ * out-of-range index is undefined behavior. Index parameters will switch to
+ * `size_t` in 0.3.0.
+ */
 ClipperPath64 *clipper_paths64_get_path(void *mem, ClipperPaths64 *paths,
                                         int idx);
+/**
+ * Copy the path at `idx` into `mem` as a placement-new `ClipperPathD`.
+ *
+ * Known limitation (fixed in 0.3.0): `idx` is a signed `int` (truncating
+ * indices above `INT_MAX`) and is not bounds-checked; passing a negative or
+ * out-of-range index is undefined behavior. Index parameters will switch to
+ * `size_t` in 0.3.0.
+ */
 ClipperPathD *clipper_pathsd_get_path(void *mem, ClipperPathsD *paths, int idx);
+/**
+ * Return the vertex at `point_idx` in the path at `path_idx`.
+ *
+ * Known limitation (fixed in 0.3.0): `path_idx` and `point_idx` are signed
+ * `int` (truncating indices above `INT_MAX`) and are not bounds-checked;
+ * passing a negative or out-of-range index is undefined behavior. Index
+ * parameters will switch to `size_t` in 0.3.0.
+ */
 ClipperPoint64 clipper_paths64_get_point(ClipperPaths64 *paths, int path_idx,
                                          int point_idx);
+/**
+ * Return the vertex at `point_idx` in the path at `path_idx`.
+ *
+ * Known limitation (fixed in 0.3.0): `path_idx` and `point_idx` are signed
+ * `int` (truncating indices above `INT_MAX`) and are not bounds-checked;
+ * passing a negative or out-of-range index is undefined behavior. Index
+ * parameters will switch to `size_t` in 0.3.0.
+ */
 ClipperPointD clipper_pathsd_get_point(ClipperPathsD *paths, int path_idx,
                                        int point_idx);
 ClipperPoint64 **clipper_paths64_to_points(void **mem, ClipperPaths64 *paths);
@@ -186,12 +250,48 @@ ClipperPath64 *clipper_path64_trim_collinear(void *mem, ClipperPath64 *path,
                                              int is_open_path);
 ClipperPathD *clipper_pathd_trim_collinear(void *mem, ClipperPathD *path,
                                            int precision, int is_open_path);
+/**
+ * Simplify a `ClipperPath64` with tolerance `epsilon`.
+ *
+ * Known bug (fixed in 0.3.0): `is_open_path` is forwarded directly to
+ * Clipper2's `isClosedPath` parameter without negation (`0` simplifies as an
+ * open path; non-zero simplifies as a closed path). This behavior is preserved
+ * across `0.2.x` for backwards compatibility and will be fixed in 0.3.0. For
+ * 64-bit paths, `clipper_simplify_paths64_slices` uses the documented polarity
+ * (`0` = closed, non-zero = open).
+ */
 ClipperPath64 *clipper_path64_simplify(void *mem, ClipperPath64 *path,
                                        double epsilon, int is_open_path);
+/**
+ * Simplify a `ClipperPathD` with tolerance `epsilon`.
+ *
+ * Known bug (fixed in 0.3.0): `is_open_path` is forwarded directly to
+ * Clipper2's `isClosedPath` parameter without negation (`0` simplifies as an
+ * open path; non-zero simplifies as a closed path). This behavior is preserved
+ * across `0.2.x` for backwards compatibility and will be fixed in 0.3.0.
+ */
 ClipperPathD *clipper_pathd_simplify(void *mem, ClipperPathD *path,
                                      double epsilon, int is_open_path);
+/**
+ * Simplify a `ClipperPaths64` with tolerance `epsilon`.
+ *
+ * Known bug (fixed in 0.3.0): `is_open_paths` is forwarded directly to
+ * Clipper2's `isClosedPath` parameter without negation (`0` simplifies as an
+ * open path; non-zero simplifies as a closed path). This behavior is preserved
+ * across `0.2.x` for backwards compatibility and will be fixed in 0.3.0. For
+ * 64-bit paths, `clipper_simplify_paths64_slices` uses the documented polarity
+ * (`0` = closed, non-zero = open).
+ */
 ClipperPaths64 *clipper_paths64_simplify(void *mem, ClipperPaths64 *paths,
                                          double epsilon, int is_open_paths);
+/**
+ * Simplify a `ClipperPathsD` with tolerance `epsilon`.
+ *
+ * Known bug (fixed in 0.3.0): `is_open_paths` is forwarded directly to
+ * Clipper2's `isClosedPath` parameter without negation (`0` simplifies as an
+ * open path; non-zero simplifies as a closed path). This behavior is preserved
+ * across `0.2.x` for backwards compatibility and will be fixed in 0.3.0.
+ */
 ClipperPathsD *clipper_pathsd_simplify(void *mem, ClipperPathsD *paths,
                                        double epsilon, int is_open_paths);
 ClipperPath64 *clipper_path64_ramer_douglas_peucker(void *mem,
@@ -662,6 +762,12 @@ void clipper_delete_svgreader(ClipperSvgReader *p);
 
 // Bulk slice and stack-allocated one-shot 64-bit operations
 
+/**
+ * Run a one-shot boolean operation over borrowed 64-bit path slices without
+ * allocating C++ handle objects. Closed output paths (and optional open output
+ * paths when `open_cb` is non-null) are emitted synchronously via callbacks.
+ * Returns 1 on success and 0 on failure.
+ */
 int clipper_boolean_op_64_slices(
     ClipperClipType ct, ClipperFillRule fr,
     const ClipperPath64Slice *subjects, size_t len_subjects,
@@ -670,22 +776,47 @@ int clipper_boolean_op_64_slices(
     ClipperReserveCallback closed_reserve, ClipperPath64Callback closed_cb,
     void *closed_ctx, ClipperReserveCallback open_reserve,
     ClipperPath64Callback open_cb, void *open_ctx);
+/**
+ * Offset borrowed 64-bit path slices in one shot without allocating C++ handle
+ * objects, emitting output paths synchronously via callbacks. Non-finite
+ * parameters or out-of-range inputs emit no paths.
+ */
 void clipper_inflate_64_slices(const ClipperPath64Slice *paths,
                                size_t len_paths, double delta,
                                ClipperJoinType jt, ClipperEndType et,
                                double miter_limit, double arc_tolerance,
                                ClipperReserveCallback reserve_cb,
                                ClipperPath64Callback cb, void *ctx);
+/**
+ * Sweep `pat_ptr[..pat_len]` along `path_ptr[..path_len]` using Minkowski sum
+ * (`is_sum != 0`) or difference (`is_sum == 0`), treating the path as closed
+ * when `is_closed != 0`. Emits output paths synchronously via callbacks.
+ */
 void clipper_path64_minkowski_slice(const ClipperPoint64 *pat_ptr,
                                     size_t pat_len,
                                     const ClipperPoint64 *path_ptr,
                                     size_t path_len, int is_sum, int is_closed,
                                     ClipperReserveCallback reserve_cb,
                                     ClipperPath64Callback cb, void *ctx);
+/**
+ * Return the combined signed area of borrowed 64-bit path slices without
+ * allocating C++ handle objects.
+ */
 double clipper_paths64_area_slices(const ClipperPath64Slice *slices,
                                    size_t len_slices);
+/**
+ * Test whether `pt` lies inside, outside, or on the boundary of the borrowed
+ * 64-bit path `pts[..len]`.
+ */
 ClipperPointInPolygonResult clipper_point_in_path64_slice(
     const ClipperPoint64 *pts, size_t len, ClipperPoint64 pt);
+/**
+ * Simplify a slice of borrowed 64-bit paths and emit results via `cb`.
+ *
+ * `is_open` uses the documented polarity (`0` = closed, non-zero = open),
+ * unlike the legacy `clipper_*_simplify` wrappers which preserve the inverted
+ * `0.2.x` polarity until 0.3.0.
+ */
 void clipper_simplify_paths64_slices(const ClipperPath64Slice *slices,
                                      size_t len_slices, double epsilon,
                                      int is_open,

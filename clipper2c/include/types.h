@@ -96,10 +96,9 @@ extern "C"
     NEGATIVE
   } ClipperFillRule;
 
-  /** Boolean operation kind. NONE is the sentinel default for an
-   *  unconfigured engine — passing it to clipper_*_execute is undefined.
-   *  Use INTERSECTION / UNION / DIFFERENCE / XOR for the standard four
-   *  set operations. */
+  /** Boolean operation kind. NONE maps to Clipper2's NoClip, which is a
+   *  no-op returning an empty solution. Use INTERSECTION / UNION /
+   *  DIFFERENCE / XOR for the standard four set operations. */
   typedef enum ClipperClipType
   {
     NONE,

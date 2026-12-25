@@ -34,6 +34,20 @@
 //! `clipper_delete_X` (or destructed and freed via the same allocator).
 //! Mixing with `libc::free` or Rust's allocator is undefined behaviour.
 //!
+//! # Stateless slice API
+//!
+//! For 64-bit integer hot paths, six zero-copy entry points accept borrowed
+//! [`ClipperPath64Slice`] inputs and emit results synchronously through
+//! [`ClipperReserveCallback`] and [`ClipperPath64Callback`] without manual
+//! handle allocation or teardown:
+//!
+//! - [`clipper_boolean_op_64_slices`]
+//! - [`clipper_inflate_64_slices`]
+//! - [`clipper_path64_minkowski_slice`]
+//! - [`clipper_paths64_area_slices`]
+//! - [`clipper_point_in_path64_slice`]
+//! - [`clipper_simplify_paths64_slices`]
+//!
 //! # `_64` (`i64`) vs `_D` (`f64`) variants
 //!
 //! Every clipping type comes in two flavours that look superficially
