@@ -4,18 +4,51 @@
 #include "clipper2/clipper.minkowski.h"
 #include "clipper2/clipper.offset.h"
 #include "conv.h"
+#include "guards.h"
 #include "types.h"
 #include <clipper2c.h>
+#include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
+#include <new>
+#include <type_traits>
 
 using namespace Clipper2Lib;
 
+static_assert(std::is_standard_layout_v<ClipperPoint64>);
+static_assert(sizeof(ClipperPoint64) == sizeof(Point64));
+static_assert(alignof(ClipperPoint64) == alignof(Point64));
+static_assert(offsetof(ClipperPoint64, x) == offsetof(Point64, x));
+static_assert(offsetof(ClipperPoint64, y) == offsetof(Point64, y));
+static_assert(std::is_trivially_copyable_v<Point64>);
+
+static_assert(std::is_standard_layout_v<ClipperPointD>);
+static_assert(sizeof(ClipperPointD) == sizeof(PointD));
+static_assert(alignof(ClipperPointD) == alignof(PointD));
+static_assert(offsetof(ClipperPointD, x) == offsetof(PointD, x));
+static_assert(offsetof(ClipperPointD, y) == offsetof(PointD, y));
+static_assert(std::is_trivially_copyable_v<PointD>);
+
 namespace
 {
+  using clipper2c_guards::clipperd_scale_for_precision;
+  using clipper2c_guards::diff_i64_to_double;
+  using clipper2c_guards::double_fits_i64;
+  using clipper2c_guards::kMaxRoundSteps;
+  using clipper2c_guards::path64_in_half_i64;
+  using clipper2c_guards::path64_in_range;
+  using clipper2c_guards::path_fits_scaled_i64;
+  using clipper2c_guards::paths64_in_range;
+  using clipper2c_guards::paths_fits_scaled_i64;
+  using clipper2c_guards::precision_in_range;
+  using clipper2c_guards::rect64_in_range;
+
   double point64_distance_sqr(ClipperPoint64 a, ClipperPoint64 b)
   {
-    return Sqr(a.x - b.x) + Sqr(a.y - b.y);
+    const double dx = diff_i64_to_double(a.x, b.x);
+    const double dy = diff_i64_to_double(a.y, b.y);
+    return dx * dx + dy * dy;
   }
 
   double pointd_distance_sqr(ClipperPointD a, ClipperPointD b)
@@ -26,13 +59,368 @@ namespace
   double point64_cross_product(ClipperPoint64 a, ClipperPoint64 b,
                                ClipperPoint64 c)
   {
-    return (static_cast<double>(b.x - a.x) * static_cast<double>(c.y - b.y) -
-            static_cast<double>(b.y - a.y) * static_cast<double>(c.x - b.x));
+    const double abx = diff_i64_to_double(b.x, a.x);
+    const double aby = diff_i64_to_double(b.y, a.y);
+    const double bcx = diff_i64_to_double(c.x, b.x);
+    const double bcy = diff_i64_to_double(c.y, b.y);
+    return abx * bcy - aby * bcx;
   }
 
   double pointd_cross_product(ClipperPointD a, ClipperPointD b, ClipperPointD c)
   {
     return ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x));
+  }
+
+  inline int64_t saturating_add_i64(int64_t a, int64_t b)
+  {
+    if (b > 0 && a > INT64_MAX - b)
+    {
+      return INT64_MAX;
+    }
+    if (b < 0 && a < INT64_MIN - b)
+    {
+      return INT64_MIN;
+    }
+    return a + b;
+  }
+
+  inline bool pathd_fits_i64(const PathD &p)
+  {
+    for (const auto &pt : p)
+    {
+      if (!double_fits_i64(pt.x) || !double_fits_i64(pt.y))
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  inline bool pathsd_fits_i64(const PathsD &ps)
+  {
+    for (const auto &p : ps)
+    {
+      if (!pathd_fits_i64(p))
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  inline bool rectd_fits_scaled_i64(const RectD &r, double scale)
+  {
+    const double l = r.left * scale;
+    const double t = r.top * scale;
+    const double ri = r.right * scale;
+    const double b = r.bottom * scale;
+    return std::isfinite(l) && std::isfinite(t) && std::isfinite(ri) &&
+           std::isfinite(b) && std::fabs(l) <= max_coord &&
+           std::fabs(t) <= max_coord && std::fabs(ri) <= max_coord &&
+           std::fabs(b) <= max_coord;
+  }
+
+  template <typename RectT, typename GeomT, typename CheckFn, typename ClipFn>
+  inline ClipperPaths64 *rect_clip64_impl(void *mem, RectT *rect, GeomT *geom,
+                                          CheckFn check_geom, ClipFn clip_fn)
+  {
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      if (!rect64_in_range(*from_c(rect)) || !check_geom(*from_c(geom)))
+      {
+        return {};
+      }
+      return clip_fn(*from_c(rect), *from_c(geom));
+    });
+  }
+
+  template <typename RectT, typename GeomT, typename CheckFn, typename ClipFn>
+  inline ClipperPathsD *rect_clipd_impl(void *mem, RectT *rect, GeomT *geom,
+                                        int precision, CheckFn check_geom,
+                                        ClipFn clip_fn)
+  {
+    return emplace_c_with<PathsD>(mem, [&]() -> PathsD {
+      if (!precision_in_range(precision))
+      {
+        return {};
+      }
+      const double scale = std::pow(10.0, precision);
+      if (!rectd_fits_scaled_i64(*from_c(rect), scale) ||
+          !check_geom(*from_c(geom), scale))
+      {
+        return {};
+      }
+      return clip_fn(*from_c(rect), *from_c(geom), precision);
+    });
+  }
+
+  template <typename OutT, typename CheckFn, typename ScaleFn>
+  inline auto scale_guarded(void *mem, double sx, double sy, int *error_code,
+                            CheckFn check_range, ScaleFn scale_fn)
+      -> decltype(to_c(static_cast<OutT *>(nullptr)))
+  {
+    return emplace_c_with<OutT>(mem, [&]() -> OutT {
+      int err = 0;
+      if (!std::isfinite(sx) || !std::isfinite(sy))
+      {
+        err = scale_error_i;
+        if (error_code != nullptr)
+        {
+          *error_code = err;
+        }
+        return {};
+      }
+      if (!check_range())
+      {
+        err = range_error_i;
+        if (error_code != nullptr)
+        {
+          *error_code = err;
+        }
+        return {};
+      }
+      OutT res = scale_fn(err);
+      if (error_code != nullptr)
+      {
+        *error_code = err;
+      }
+      return res;
+    });
+  }
+
+  template <typename Fn>
+  inline ClipperPath64 *map_path64_half(void *mem, ClipperPath64 *path,
+                                        double param, Fn fn)
+  {
+    return emplace_c_with<Path64>(mem, [&]() -> Path64 {
+      const auto &src = *from_c(path);
+      if (!std::isfinite(param) || !path64_in_half_i64(src))
+      {
+        return src;
+      }
+      return fn(src);
+    });
+  }
+
+  template <typename Fn>
+  inline ClipperPaths64 *map_paths64_half(void *mem, ClipperPaths64 *paths,
+                                          double param, Fn fn)
+  {
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      const auto &src = *from_c(paths);
+      if (!std::isfinite(param))
+      {
+        return src;
+      }
+      Paths64 out;
+      out.reserve(src.size());
+      for (const auto &p : src)
+      {
+        out.push_back(path64_in_half_i64(p) ? fn(p) : p);
+      }
+      return out;
+    });
+  }
+
+  template <typename OutT, typename InT, typename Fn>
+  inline auto map_d_finite(void *mem, InT *geom, double param, Fn fn)
+      -> decltype(to_c(static_cast<OutT *>(nullptr)))
+  {
+    return emplace_c_with<OutT>(mem, [&]() -> OutT {
+      const auto &src = *from_c(geom);
+      return std::isfinite(param) ? fn(src) : src;
+    });
+  }
+
+  template <typename PathT, typename PointT>
+  inline auto make_ellipse_guarded(void *mem, const PointT &center,
+                                   double radius_x, double radius_y, int steps)
+      -> decltype(to_c(static_cast<PathT *>(nullptr)))
+  {
+    return emplace_c_with<PathT>(mem, [&]() -> PathT {
+      if (!std::isfinite(radius_x) || !std::isfinite(radius_y) ||
+          radius_x <= 0.0)
+      {
+        return {};
+      }
+      const double eff_ry = radius_y <= 0.0 ? radius_x : radius_y;
+      if constexpr (std::is_same_v<PointT, Point64>)
+      {
+        if (!clipper2c_guards::point64_in_range(center) ||
+            radius_x > max_coord || eff_ry > max_coord)
+        {
+          return {};
+        }
+      }
+      else
+      {
+        if (!std::isfinite(center.x) || !std::isfinite(center.y))
+        {
+          return {};
+        }
+      }
+      const size_t safe_steps = steps > 0 ? static_cast<size_t>(steps) : 0;
+      if (safe_steps > static_cast<size_t>(kMaxRoundSteps))
+      {
+        return {};
+      }
+      if (safe_steps <= 2)
+      {
+        const double auto_steps = PI * std::sqrt((radius_x + eff_ry) * 0.5);
+        if (!std::isfinite(auto_steps) || auto_steps < 1.0 ||
+            auto_steps > kMaxRoundSteps)
+        {
+          return {};
+        }
+      }
+      return Ellipse(center, radius_x, radius_y, safe_steps);
+    });
+  }
+
+  inline ClipperPaths64 *minkowski_paths64_impl(void *mem,
+                                                ClipperPath64 *pattern,
+                                                ClipperPaths64 *paths,
+                                                int is_closed,
+                                                ClipperFillRule fillrule,
+                                                bool is_sum)
+  {
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      const auto &ps = *from_c(paths);
+      const auto &pat = *from_c(pattern);
+      if (ps.empty() || pat.empty())
+      {
+        return {};
+      }
+      for (const auto &p : ps)
+      {
+        if (p.empty())
+        {
+          continue;
+        }
+        if (!clipper2c_guards::minkowski_path64_in_range(pat, p, is_sum))
+        {
+          return {};
+        }
+      }
+      Paths64 acc;
+      acc.reserve(ps.size());
+      for (const auto &p : ps)
+      {
+        if (p.empty())
+        {
+          continue;
+        }
+        auto part = is_sum ? MinkowskiSum(pat, p, is_closed != 0)
+                           : MinkowskiDiff(pat, p, is_closed != 0);
+        acc.insert(acc.end(), std::make_move_iterator(part.begin()),
+                   std::make_move_iterator(part.end()));
+      }
+      if (acc.empty())
+      {
+        return {};
+      }
+      return Union(acc, from_c(fillrule));
+    });
+  }
+
+  inline ClipperPathsD *minkowski_pathsd_impl(void *mem, ClipperPathD *pattern,
+                                              ClipperPathsD *paths,
+                                              int is_closed, int precision,
+                                              ClipperFillRule fillrule,
+                                              bool is_sum)
+  {
+    return emplace_c_with<PathsD>(mem, [&]() -> PathsD {
+      if (!precision_in_range(precision))
+      {
+        return {};
+      }
+      const auto &ps = *from_c(paths);
+      const auto &pat = *from_c(pattern);
+      if (ps.empty() || pat.empty())
+      {
+        return {};
+      }
+      // Final Union uses ClipperD's power-of-2 scale, which can be up to 2x
+      // larger than 10^precision; validate against that tighter ceiling.
+      const double scale = clipperd_scale_for_precision(precision);
+      if (!clipper2c_guards::path_fits_scaled_i64(pat, scale, scale))
+      {
+        return {};
+      }
+      for (const auto &p : ps)
+      {
+        if (p.empty())
+        {
+          continue;
+        }
+        if (!clipper2c_guards::minkowski_pathd_in_range(pat, p, scale, is_sum))
+        {
+          return {};
+        }
+      }
+      PathsD acc;
+      acc.reserve(ps.size());
+      for (const auto &p : ps)
+      {
+        if (p.empty())
+        {
+          continue;
+        }
+        auto part = is_sum ? MinkowskiSum(pat, p, is_closed != 0, precision)
+                           : MinkowskiDiff(pat, p, is_closed != 0, precision);
+        acc.insert(acc.end(), std::make_move_iterator(part.begin()),
+                   std::make_move_iterator(part.end()));
+      }
+      if (acc.empty())
+      {
+        return {};
+      }
+      return Union(acc, from_c(fillrule), precision);
+    });
+  }
+
+  template <typename DestPath, typename SrcPath>
+  inline void copy_path_points(void *mem, SrcPath *path)
+  {
+    const auto &p = *from_c(path);
+    if (!p.empty() && mem != nullptr)
+    {
+      std::memcpy(mem, p.data(), p.size() * sizeof(typename DestPath::value_type));
+    }
+  }
+
+  template <typename PathsT>
+  inline size_t *write_lengths(void *mem, PathsT *paths)
+  {
+    if (mem == nullptr)
+    {
+      return nullptr;
+    }
+    auto *lens = reinterpret_cast<size_t *>(mem);
+    const auto &ps = *from_c(paths);
+    for (size_t i = 0; i < ps.size(); ++i)
+    {
+      lens[i] = ps[i].size();
+    }
+    return lens;
+  }
+
+  template <typename Pt, typename PathsT>
+  inline Pt **copy_paths_to_points(void **mem, PathsT *paths)
+  {
+    if (mem == nullptr)
+    {
+      return nullptr;
+    }
+    const auto &ps = *from_c(paths);
+    auto **pts = reinterpret_cast<Pt **>(mem);
+    for (size_t i = 0; i < ps.size(); ++i)
+    {
+      if (!ps[i].empty() && pts[i] != nullptr)
+      {
+        std::memcpy(pts[i], ps[i].data(), ps[i].size() * sizeof(Pt));
+      }
+    }
+    return pts;
   }
 } // namespace
 
@@ -46,8 +434,15 @@ extern "C"
                                              ClipperPaths64 *subjects,
                                              ClipperPaths64 *clips)
   {
-    return to_c(new (mem) Paths64(BooleanOp(from_c(cliptype), from_c(fillrule),
-                                            *from_c(subjects), *from_c(clips))));
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      if (!paths64_in_range(*from_c(subjects)) ||
+          !paths64_in_range(*from_c(clips)))
+      {
+        return {};
+      }
+      return BooleanOp(from_c(cliptype), from_c(fillrule), *from_c(subjects),
+                       *from_c(clips));
+    });
   }
 
   void clipper_paths64_boolean_op_tree(ClipperClipType cliptype,
@@ -56,6 +451,12 @@ extern "C"
                                        ClipperPaths64 *clips,
                                        ClipperPolyTree64 *solution)
   {
+    if (!paths64_in_range(*from_c(subjects)) ||
+        !paths64_in_range(*from_c(clips)))
+    {
+      from_c(solution)->Clear();
+      return;
+    }
     BooleanOp(from_c(cliptype), from_c(fillrule), *from_c(subjects),
               *from_c(clips), *from_c(solution));
   }
@@ -66,15 +467,38 @@ extern "C"
                                            ClipperPathsD *clips,
                                            int decimal_prec)
   {
-    return to_c(new (mem) PathsD(BooleanOp(from_c(cliptype), from_c(fillrule),
-                                           *from_c(subjects), *from_c(clips),
-                                           decimal_prec)));
+    return emplace_c_with<PathsD>(mem, [&]() -> PathsD {
+      if (!precision_in_range(decimal_prec))
+      {
+        return {};
+      }
+      const double scale = clipperd_scale_for_precision(decimal_prec);
+      if (!paths_fits_scaled_i64(*from_c(subjects), scale, scale) ||
+          !paths_fits_scaled_i64(*from_c(clips), scale, scale))
+      {
+        return {};
+      }
+      return BooleanOp(from_c(cliptype), from_c(fillrule), *from_c(subjects),
+                       *from_c(clips), decimal_prec);
+    });
   }
 
   void clipper_pathsd_boolean_op_tree(
       ClipperClipType cliptype, ClipperFillRule fillrule, ClipperPathsD *subjects,
       ClipperPathsD *clips, ClipperPolyTreeD *solution, int decimal_prec)
   {
+    if (!precision_in_range(decimal_prec))
+    {
+      from_c(solution)->Clear();
+      return;
+    }
+    const double scale = clipperd_scale_for_precision(decimal_prec);
+    if (!paths_fits_scaled_i64(*from_c(subjects), scale, scale) ||
+        !paths_fits_scaled_i64(*from_c(clips), scale, scale))
+    {
+      from_c(solution)->Clear();
+      return;
+    }
     BooleanOp(from_c(cliptype), from_c(fillrule), *from_c(subjects),
               *from_c(clips), *from_c(solution), decimal_prec);
   }
@@ -83,8 +507,8 @@ extern "C"
                                             ClipperPaths64 *clips,
                                             ClipperFillRule fillrule)
   {
-    return to_c(new (mem) Paths64(Intersect(*from_c(subjects), *from_c(clips),
-                                            from_c(fillrule))));
+    return clipper_paths64_boolean_op(mem, INTERSECTION, fillrule, subjects,
+                                      clips);
   }
 
   ClipperPathsD *clipper_pathsd_intersect(void *mem, ClipperPathsD *subjects,
@@ -92,16 +516,15 @@ extern "C"
                                           ClipperFillRule fillrule,
                                           int decimal_prec)
   {
-    return to_c(new (mem) PathsD(Intersect(*from_c(subjects), *from_c(clips),
-                                           from_c(fillrule), decimal_prec)));
+    return clipper_pathsd_boolean_op(mem, INTERSECTION, fillrule, subjects,
+                                     clips, decimal_prec);
   }
 
   ClipperPaths64 *clipper_paths64_union(void *mem, ClipperPaths64 *subjects,
                                         ClipperPaths64 *clips,
                                         ClipperFillRule fillrule)
   {
-    return to_c(new (mem) Paths64(Union(*from_c(subjects), *from_c(clips),
-                                        from_c(fillrule))));
+    return clipper_paths64_boolean_op(mem, UNION, fillrule, subjects, clips);
   }
 
   ClipperPathsD *clipper_pathsd_union(void *mem, ClipperPathsD *subjects,
@@ -109,16 +532,16 @@ extern "C"
                                       ClipperFillRule fillrule,
                                       int decimal_prec)
   {
-    return to_c(new (mem) PathsD(Union(*from_c(subjects), *from_c(clips),
-                                       from_c(fillrule), decimal_prec)));
+    return clipper_pathsd_boolean_op(mem, UNION, fillrule, subjects, clips,
+                                     decimal_prec);
   }
 
   ClipperPaths64 *clipper_paths64_difference(void *mem, ClipperPaths64 *subjects,
                                              ClipperPaths64 *clips,
                                              ClipperFillRule fillrule)
   {
-    return to_c(new (mem) Paths64(Difference(*from_c(subjects), *from_c(clips),
-                                              from_c(fillrule))));
+    return clipper_paths64_boolean_op(mem, DIFFERENCE, fillrule, subjects,
+                                      clips);
   }
 
   ClipperPathsD *clipper_pathsd_difference(void *mem, ClipperPathsD *subjects,
@@ -126,24 +549,23 @@ extern "C"
                                            ClipperFillRule fillrule,
                                            int decimal_prec)
   {
-    return to_c(new (mem) PathsD(Difference(*from_c(subjects), *from_c(clips),
-                                             from_c(fillrule), decimal_prec)));
+    return clipper_pathsd_boolean_op(mem, DIFFERENCE, fillrule, subjects, clips,
+                                     decimal_prec);
   }
 
   ClipperPaths64 *clipper_paths64_xor(void *mem, ClipperPaths64 *subjects,
                                       ClipperPaths64 *clips,
                                       ClipperFillRule fillrule)
   {
-    return to_c(new (mem) Paths64(Xor(*from_c(subjects), *from_c(clips),
-                                       from_c(fillrule))));
+    return clipper_paths64_boolean_op(mem, XOR, fillrule, subjects, clips);
   }
 
   ClipperPathsD *clipper_pathsd_xor(void *mem, ClipperPathsD *subjects,
                                     ClipperPathsD *clips,
                                     ClipperFillRule fillrule, int decimal_prec)
   {
-    return to_c(new (mem) PathsD(Xor(*from_c(subjects), *from_c(clips),
-                                       from_c(fillrule), decimal_prec)));
+    return clipper_pathsd_boolean_op(mem, XOR, fillrule, subjects, clips,
+                                     decimal_prec);
   }
 
   // Path Offsetting
@@ -152,10 +574,25 @@ extern "C"
                                           double delta, ClipperJoinType jt,
                                           ClipperEndType et, double miter_limit)
   {
-
-    return to_c(new (mem) Paths64(InflatePaths(*from_c(paths), delta,
-                                                from_c(jt), from_c(et),
-                                                miter_limit)));
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      const double abs_delta = std::fabs(delta);
+      if (!std::isfinite(delta) || !std::isfinite(miter_limit) ||
+          abs_delta > static_cast<double>(MAX_COORD))
+      {
+        return {};
+      }
+      const auto &input = *from_c(paths);
+      int64_t max_abs_coord = 0;
+      double eff_ml = miter_limit;
+      if (!clipper2c_guards::paths64_in_range_max_abs(input, max_abs_coord) ||
+          !clipper2c_guards::inflate_effective_miter_limit(
+              static_cast<double>(max_abs_coord), abs_delta, jt, et,
+              miter_limit, eff_ml))
+      {
+        return {};
+      }
+      return InflatePaths(input, delta, from_c(jt), from_c(et), eff_ml);
+    });
   }
 
   ClipperPathsD *clipper_pathsd_inflate(void *mem, ClipperPathsD *paths,
@@ -163,103 +600,171 @@ extern "C"
                                         ClipperEndType et, double miter_limit,
                                         int precision)
   {
-    return to_c(new (mem) PathsD(InflatePaths(*from_c(paths), delta,
-                                              from_c(jt), from_c(et),
-                                              miter_limit, precision)));
+    return emplace_c_with<PathsD>(mem, [&]() -> PathsD {
+      if (!std::isfinite(delta) || !std::isfinite(miter_limit) ||
+          !precision_in_range(precision))
+      {
+        return {};
+      }
+      const double scale = std::pow(10.0, precision);
+      const double scaled_delta = delta * scale;
+      const double abs_scaled = std::fabs(scaled_delta);
+      const auto &input = *from_c(paths);
+      double max_scaled_coord = 0.0;
+      double eff_ml = miter_limit;
+      if (!std::isfinite(scaled_delta) ||
+          abs_scaled > static_cast<double>(MAX_COORD) ||
+          !clipper2c_guards::pathsd_fits_scaled_i64_max_abs(input, scale,
+                                                            max_scaled_coord) ||
+          !clipper2c_guards::inflate_effective_miter_limit(
+              max_scaled_coord, abs_scaled, jt, et, miter_limit, eff_ml))
+      {
+        return {};
+      }
+      return InflatePaths(input, delta, from_c(jt), from_c(et), eff_ml,
+                          precision);
+    });
   }
 
   // Rect Clipping
 
   ClipperRect64 *clipper_path64_bounds(void *mem, ClipperPath64 *path)
   {
-    return to_c(new (mem) Rect64(GetBounds(*from_c(path))));
+    return emplace_c_with<Rect64>(mem, [&] { return GetBounds(*from_c(path)); });
   }
 
   ClipperRectD *clipper_pathd_bounds(void *mem, ClipperPathD *path)
   {
-    return to_c(new (mem) RectD(GetBounds(*from_c(path))));
+    return emplace_c_with<RectD>(mem, [&] { return GetBounds(*from_c(path)); });
   }
 
   ClipperRect64 *clipper_paths64_bounds(void *mem, ClipperPaths64 *paths)
   {
-    return to_c(new (mem) Rect64(GetBounds(*from_c(paths))));
+    return emplace_c_with<Rect64>(mem,
+                                  [&] { return GetBounds(*from_c(paths)); });
   }
 
   ClipperRectD *clipper_pathsd_bounds(void *mem, ClipperPathsD *paths)
   {
-    return to_c(new (mem) RectD(GetBounds(*from_c(paths))));
+    return emplace_c_with<RectD>(mem, [&] { return GetBounds(*from_c(paths)); });
   }
 
   ClipperPaths64 *clipper_path64_rect_clip(void *mem, ClipperRect64 *rect,
                                            ClipperPath64 *path)
   {
-    return to_c(new (mem) Paths64(RectClip(*from_c(rect), *from_c(path))));
+    return rect_clip64_impl(
+        mem, rect, path, path64_in_range,
+        [](const Rect64 &r, const Path64 &p) { return RectClip(r, p); });
   }
 
   ClipperPathsD *clipper_pathd_rect_clip(void *mem, ClipperRectD *rect,
                                          ClipperPathD *path, int precision)
   {
-    return to_c(new (mem) PathsD(RectClip(*from_c(rect), *from_c(path),
-                                          precision)));
+    return rect_clipd_impl(
+        mem, rect, path, precision,
+        [](const PathD &p, double s) { return path_fits_scaled_i64(p, s, s); },
+        [](const RectD &r, const PathD &p, int prec) {
+          return RectClip(r, p, prec);
+        });
   }
 
   ClipperPaths64 *clipper_paths64_rect_clip(void *mem, ClipperRect64 *rect,
                                             ClipperPaths64 *paths)
   {
-    return to_c(new (mem) Paths64(RectClip(*from_c(rect), *from_c(paths))));
+    return rect_clip64_impl(
+        mem, rect, paths, paths64_in_range,
+        [](const Rect64 &r, const Paths64 &ps) { return RectClip(r, ps); });
   }
 
   ClipperPathsD *clipper_pathsd_rect_clip(void *mem, ClipperRectD *rect,
                                           ClipperPathsD *paths, int precision)
   {
-    return to_c(new (mem) PathsD(RectClip(*from_c(rect), *from_c(paths),
-                                          precision)));
+    return rect_clipd_impl(
+        mem, rect, paths, precision,
+        [](const PathsD &ps, double s) {
+          return paths_fits_scaled_i64(ps, s, s);
+        },
+        [](const RectD &r, const PathsD &ps, int prec) {
+          return RectClip(r, ps, prec);
+        });
   }
 
   ClipperPaths64 *clipper_path64_rect_clip_line(void *mem, ClipperRect64 *rect,
                                                 ClipperPath64 *path)
   {
-    return to_c(new (mem) Paths64(RectClipLines(*from_c(rect), *from_c(path))));
+    return rect_clip64_impl(
+        mem, rect, path, path64_in_range,
+        [](const Rect64 &r, const Path64 &p) { return RectClipLines(r, p); });
   }
 
   ClipperPathsD *clipper_pathd_rect_clip_line(void *mem, ClipperRectD *rect,
                                               ClipperPathD *path, int precision)
   {
-    return to_c(new (mem) PathsD(RectClipLines(*from_c(rect), *from_c(path),
-                                               precision)));
+    return rect_clipd_impl(
+        mem, rect, path, precision,
+        [](const PathD &p, double s) { return path_fits_scaled_i64(p, s, s); },
+        [](const RectD &r, const PathD &p, int prec) {
+          return RectClipLines(r, p, prec);
+        });
   }
 
   ClipperPaths64 *clipper_paths64_rect_clip_lines(void *mem, ClipperRect64 *rect,
                                                   ClipperPaths64 *paths)
   {
-    return to_c(new (mem) Paths64(RectClipLines(*from_c(rect), *from_c(paths))));
+    return rect_clip64_impl(
+        mem, rect, paths, paths64_in_range,
+        [](const Rect64 &r, const Paths64 &ps) {
+          return RectClipLines(r, ps);
+        });
   }
 
   ClipperPathsD *clipper_pathsd_rect_clip_lines(void *mem, ClipperRectD *rect,
                                                 ClipperPathsD *paths,
                                                 int precision)
   {
-    return to_c(new (mem) PathsD(RectClipLines(*from_c(rect), *from_c(paths),
-                                               precision)));
+    return rect_clipd_impl(
+        mem, rect, paths, precision,
+        [](const PathsD &ps, double s) {
+          return paths_fits_scaled_i64(ps, s, s);
+        },
+        [](const RectD &r, const PathsD &ps, int prec) {
+          return RectClipLines(r, ps, prec);
+        });
   }
 
   // Path Constructors
 
-  ClipperPath64 *clipper_path64(void *mem) { return to_c(new (mem) Path64()); }
-  ClipperPathD *clipper_pathd(void *mem) { return to_c(new (mem) PathD()); }
+  ClipperPath64 *clipper_path64(void *mem) { return emplace_c<Path64>(mem); }
+  ClipperPathD *clipper_pathd(void *mem) { return emplace_c<PathD>(mem); }
 
   ClipperPath64 *clipper_path64_of_points(void *mem, ClipperPoint64 *pts,
                                           size_t len_pts)
   {
-    auto begin = reinterpret_cast<Point64 *>(pts);
-    return to_c(new (mem) Path64(begin, begin + len_pts));
+    return emplace_c_with<Path64>(mem, [&]() -> Path64 {
+      if (pts == nullptr || len_pts == 0)
+      {
+        return {};
+      }
+      Path64 out(len_pts);
+      std::memcpy(static_cast<void *>(out.data()), pts,
+                  len_pts * sizeof(Point64));
+      return out;
+    });
   }
 
   ClipperPathD *clipper_pathd_of_points(void *mem, ClipperPointD *pts,
                                         size_t len_pts)
   {
-    auto begin = reinterpret_cast<PointD *>(pts);
-    return to_c(new (mem) PathD(begin, begin + len_pts));
+    return emplace_c_with<PathD>(mem, [&]() -> PathD {
+      if (pts == nullptr || len_pts == 0)
+      {
+        return {};
+      }
+      PathD out(len_pts);
+      std::memcpy(static_cast<void *>(out.data()), pts,
+                  len_pts * sizeof(PointD));
+      return out;
+    });
   }
 
   void clipper_path64_add_point(ClipperPath64 *path, ClipperPoint64 pt)
@@ -296,43 +801,69 @@ extern "C"
                                         double radius_x, double radius_y,
                                         int steps)
   {
-    return to_c(new (mem) Path64(Ellipse(Point64(center.x, center.y), radius_x,
-                                          radius_y, steps)));
+    return make_ellipse_guarded<Path64>(mem, from_c(center), radius_x, radius_y,
+                                        steps);
   }
 
   ClipperPathD *clipper_pathd_ellipse(void *mem, ClipperPointD center,
                                       double radius_x, double radius_y,
                                       int steps)
   {
-    return to_c(new (mem) PathD(Ellipse(PointD(center.x, center.y), radius_x,
-                                         radius_y, steps)));
+    return make_ellipse_guarded<PathD>(mem, from_c(center), radius_x, radius_y,
+                                       steps);
   }
 
-  ClipperPaths64 *clipper_paths64(void *mem) { return to_c(new (mem) Paths64()); }
-  ClipperPathsD *clipper_pathsd(void *mem) { return to_c(new (mem) PathsD()); }
+  ClipperPaths64 *clipper_paths64(void *mem) { return emplace_c<Paths64>(mem); }
+  ClipperPathsD *clipper_pathsd(void *mem) { return emplace_c<PathsD>(mem); }
 
   ClipperPaths64 *clipper_paths64_of_paths(void *mem, ClipperPath64 **paths,
                                            size_t len_paths)
   {
-    auto ps = new (mem) Paths64();
-    ps->reserve(len_paths);
-    for (size_t i = 0; i < len_paths; ++i)
-    {
-      ps->push_back(*from_c(paths[i]));
-    }
-    return to_c(ps);
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      Paths64 ps;
+      if (paths == nullptr || len_paths == 0)
+      {
+        return ps;
+      }
+      ps.reserve(len_paths);
+      for (size_t i = 0; i < len_paths; ++i)
+      {
+        if (paths[i] == nullptr)
+        {
+          ps.emplace_back();
+        }
+        else
+        {
+          ps.push_back(*from_c(paths[i]));
+        }
+      }
+      return ps;
+    });
   }
 
   ClipperPathsD *clipper_pathsd_of_paths(void *mem, ClipperPathD **paths,
                                          size_t len_paths)
   {
-    auto ps = new (mem) PathsD();
-    ps->reserve(len_paths);
-    for (size_t i = 0; i < len_paths; ++i)
-    {
-      ps->push_back(*from_c(paths[i]));
-    }
-    return to_c(ps);
+    return emplace_c_with<PathsD>(mem, [&]() -> PathsD {
+      PathsD ps;
+      if (paths == nullptr || len_paths == 0)
+      {
+        return ps;
+      }
+      ps.reserve(len_paths);
+      for (size_t i = 0; i < len_paths; ++i)
+      {
+        if (paths[i] == nullptr)
+        {
+          ps.emplace_back();
+        }
+        else
+        {
+          ps.push_back(*from_c(paths[i]));
+        }
+      }
+      return ps;
+    });
   }
 
   void clipper_paths64_add_path(ClipperPaths64 *paths, ClipperPath64 *p)
@@ -376,15 +907,13 @@ extern "C"
 
   ClipperPoint64 *clipper_path64_to_points(void *mem, ClipperPath64 *path)
   {
-    const auto &p = *from_c(path);
-    std::memcpy(mem, p.data(), p.size() * sizeof(Point64));
+    copy_path_points<Path64>(mem, path);
     return reinterpret_cast<ClipperPoint64 *>(mem);
   }
 
   ClipperPointD *clipper_pathd_to_points(void *mem, ClipperPathD *path)
   {
-    const auto &p = *from_c(path);
-    std::memcpy(mem, p.data(), p.size() * sizeof(PointD));
+    copy_path_points<PathD>(mem, path);
     return reinterpret_cast<ClipperPointD *>(mem);
   }
 
@@ -400,26 +929,12 @@ extern "C"
 
   size_t *clipper_paths64_lengths(void *mem, ClipperPaths64 *paths)
   {
-    auto lens = reinterpret_cast<size_t *>(mem);
-    const auto &ps = *from_c(paths);
-    auto n = ps.size();
-    for (size_t i = 0; i < n; ++i)
-    {
-      lens[i] = ps[i].size();
-    }
-    return lens;
+    return write_lengths(mem, paths);
   }
 
   size_t *clipper_pathsd_lengths(void *mem, ClipperPathsD *paths)
   {
-    auto lens = reinterpret_cast<size_t *>(mem);
-    const auto &ps = *from_c(paths);
-    auto n = ps.size();
-    for (size_t i = 0; i < n; ++i)
-    {
-      lens[i] = ps[i].size();
-    }
-    return lens;
+    return write_lengths(mem, paths);
   }
 
   size_t clipper_paths64_path_length(ClipperPaths64 *paths, int idx)
@@ -435,51 +950,35 @@ extern "C"
   ClipperPath64 *clipper_paths64_get_path(void *mem, ClipperPaths64 *paths,
                                           int idx)
   {
-    return to_c(new (mem) Path64((*from_c(paths))[idx]));
+    return emplace_c<Path64>(mem, (*from_c(paths))[idx]);
   }
 
   ClipperPathD *clipper_pathsd_get_path(void *mem, ClipperPathsD *paths,
                                         int idx)
   {
-    return to_c(new (mem) PathD((*from_c(paths))[idx]));
+    return emplace_c<PathD>(mem, (*from_c(paths))[idx]);
   }
 
   ClipperPoint64 clipper_paths64_get_point(ClipperPaths64 *paths, int path_idx,
                                            int point_idx)
   {
-    const auto &p = (*from_c(paths))[path_idx];
-    return to_c(p[point_idx]);
+    return to_c((*from_c(paths))[path_idx][point_idx]);
   }
 
   ClipperPointD clipper_pathsd_get_point(ClipperPathsD *paths, int path_idx,
                                          int point_idx)
   {
-    const auto &p = (*from_c(paths))[path_idx];
-    return to_c(p[point_idx]);
+    return to_c((*from_c(paths))[path_idx][point_idx]);
   }
 
   ClipperPoint64 **clipper_paths64_to_points(void **mem, ClipperPaths64 *paths)
   {
-    const auto &ps = *from_c(paths);
-    auto n = ps.size();
-    ClipperPoint64 **pts = reinterpret_cast<ClipperPoint64 **>(mem);
-    for (size_t i = 0; i < n; ++i)
-    {
-      std::memcpy(pts[i], ps[i].data(), ps[i].size() * sizeof(Point64));
-    }
-    return pts;
+    return copy_paths_to_points<ClipperPoint64>(mem, paths);
   }
 
   ClipperPointD **clipper_pathsd_to_points(void **mem, ClipperPathsD *paths)
   {
-    const auto &ps = *from_c(paths);
-    auto n = ps.size();
-    ClipperPointD **pts = reinterpret_cast<ClipperPointD **>(mem);
-    for (size_t i = 0; i < n; ++i)
-    {
-      std::memcpy(pts[i], ps[i].data(), ps[i].size() * sizeof(PointD));
-    }
-    return pts;
+    return copy_paths_to_points<ClipperPointD>(mem, paths);
   }
 
   // Path Transforms
@@ -487,145 +986,205 @@ extern "C"
   ClipperPath64 *clipper_path64_translate(void *mem, ClipperPath64 *path,
                                           int64_t dx, int64_t dy)
   {
-    return to_c(new (mem) Path64(TranslatePath(*from_c(path), dx, dy)));
+    return emplace_c_with<Path64>(mem, [&]() -> Path64 {
+      const auto &src = *from_c(path);
+      Path64 out;
+      out.reserve(src.size());
+      for (const auto &pt : src)
+      {
+        out.emplace_back(saturating_add_i64(pt.x, dx),
+                         saturating_add_i64(pt.y, dy));
+      }
+      return out;
+    });
   }
 
   ClipperPathD *clipper_pathd_translate(void *mem, ClipperPathD *path, double dx,
                                         double dy)
   {
-    return to_c(new (mem) PathD(TranslatePath(*from_c(path), dx, dy)));
+    return emplace_c_with<PathD>(
+        mem, [&] { return TranslatePath(*from_c(path), dx, dy); });
   }
 
   ClipperPaths64 *clipper_paths64_translate(void *mem, ClipperPaths64 *paths,
                                             int64_t dx, int64_t dy)
   {
-    return to_c(new (mem) Paths64(TranslatePaths(*from_c(paths), dx, dy)));
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      const auto &src_paths = *from_c(paths);
+      Paths64 out;
+      out.reserve(src_paths.size());
+      for (const auto &src : src_paths)
+      {
+        Path64 dst;
+        dst.reserve(src.size());
+        for (const auto &pt : src)
+        {
+          dst.emplace_back(saturating_add_i64(pt.x, dx),
+                           saturating_add_i64(pt.y, dy));
+        }
+        out.push_back(std::move(dst));
+      }
+      return out;
+    });
   }
 
   ClipperPathsD *clipper_pathsd_translate(void *mem, ClipperPathsD *paths,
                                           double dx, double dy)
   {
-    return to_c(new (mem) PathsD(TranslatePaths(*from_c(paths), dx, dy)));
+    return emplace_c_with<PathsD>(
+        mem, [&] { return TranslatePaths(*from_c(paths), dx, dy); });
   }
 
   ClipperPath64 *clipper_path64_scale(void *mem, ClipperPath64 *path, double sx,
                                       double sy, int *error_code)
   {
-    int err = 0;
-    auto p = ScalePath<int64_t, int64_t>(*from_c(path), sx, sy, err);
-    *error_code = err;
-    return to_c(new (mem) Path64(std::move(p)));
+    return scale_guarded<Path64>(
+        mem, sx, sy, error_code,
+        [&] { return path_fits_scaled_i64(*from_c(path), sx, sy); },
+        [&](int &err) {
+          return ScalePath<int64_t, int64_t>(*from_c(path), sx, sy, err);
+        });
   }
 
   ClipperPathD *clipper_pathd_scale(void *mem, ClipperPathD *path, double sx,
                                     double sy, int *error_code)
   {
-    int err = 0;
-    auto p = ScalePath<double, double>(*from_c(path), sx, sy, err);
-    *error_code = err;
-    return to_c(new (mem) PathD(std::move(p)));
+    return scale_guarded<PathD>(
+        mem, sx, sy, error_code, [] { return true; },
+        [&](int &err) {
+          return ScalePath<double, double>(*from_c(path), sx, sy, err);
+        });
   }
 
   ClipperPaths64 *clipper_paths64_scale(void *mem, ClipperPaths64 *paths,
                                         double sx, double sy, int *error_code)
   {
-    int err = 0;
-    auto p = ScalePaths<int64_t, int64_t>(*from_c(paths), sx, sy, err);
-    *error_code = err;
-    return to_c(new (mem) Paths64(std::move(p)));
+    return scale_guarded<Paths64>(
+        mem, sx, sy, error_code,
+        [&] { return paths_fits_scaled_i64(*from_c(paths), sx, sy); },
+        [&](int &err) {
+          return ScalePaths<int64_t, int64_t>(*from_c(paths), sx, sy, err);
+        });
   }
 
   ClipperPathsD *clipper_pathsd_scale(void *mem, ClipperPathsD *paths, double sx,
                                       double sy, int *error_code)
   {
-    int err = 0;
-    auto p = ScalePaths<double, double>(*from_c(paths), sx, sy, err);
-    *error_code = err;
-    return to_c(new (mem) PathsD(std::move(p)));
+    return scale_guarded<PathsD>(
+        mem, sx, sy, error_code, [] { return true; },
+        [&](int &err) {
+          return ScalePaths<double, double>(*from_c(paths), sx, sy, err);
+        });
   }
 
   ClipperPath64 *clipper_path64_trim_collinear(void *mem, ClipperPath64 *path,
                                                int is_open_path)
   {
-    return to_c(new (mem) Path64(TrimCollinear(*from_c(path), is_open_path)));
+    return map_path64_half(mem, path, 0.0, [&](const Path64 &p) {
+      return TrimCollinear(p, is_open_path);
+    });
   }
 
   ClipperPathD *clipper_pathd_trim_collinear(void *mem, ClipperPathD *path,
                                              int precision, int is_open_path)
   {
-    return to_c(new (mem) PathD(TrimCollinear(*from_c(path), precision,
-                                              is_open_path)));
+    return emplace_c_with<PathD>(mem, [&]() -> PathD {
+      if (!precision_in_range(precision))
+      {
+        return {};
+      }
+      const double scale = std::pow(10.0, precision);
+      if (!path_fits_scaled_i64(*from_c(path), scale, scale))
+      {
+        return {};
+      }
+      return TrimCollinear(*from_c(path), precision, is_open_path);
+    });
   }
 
   ClipperPath64 *clipper_path64_simplify(void *mem, ClipperPath64 *path,
                                          double epsilon, int is_open_path)
   {
-    return to_c(new (mem) Path64(SimplifyPath(*from_c(path), epsilon,
-                                              is_open_path)));
+    return map_path64_half(mem, path, epsilon, [&](const Path64 &p) {
+      return SimplifyPath(p, epsilon, is_open_path);
+    });
   }
 
   ClipperPathD *clipper_pathd_simplify(void *mem, ClipperPathD *path,
                                        double epsilon, int is_open_path)
   {
-    return to_c(new (mem) PathD(SimplifyPath(*from_c(path), epsilon,
-                                             is_open_path)));
+    return map_d_finite<PathD>(mem, path, epsilon, [&](const PathD &p) {
+      return SimplifyPath(p, epsilon, is_open_path);
+    });
   }
 
   ClipperPaths64 *clipper_paths64_simplify(void *mem, ClipperPaths64 *paths,
                                            double epsilon, int is_open_paths)
   {
-    return to_c(new (mem) Paths64(SimplifyPaths(*from_c(paths), epsilon,
-                                                is_open_paths)));
+    return map_paths64_half(mem, paths, epsilon, [&](const Path64 &p) {
+      return SimplifyPath(p, epsilon, is_open_paths);
+    });
   }
 
   ClipperPathsD *clipper_pathsd_simplify(void *mem, ClipperPathsD *paths,
                                          double epsilon, int is_open_paths)
   {
-    return to_c(new (mem) PathsD(SimplifyPaths(*from_c(paths), epsilon,
-                                               is_open_paths)));
+    return map_d_finite<PathsD>(mem, paths, epsilon, [&](const PathsD &ps) {
+      return SimplifyPaths(ps, epsilon, is_open_paths);
+    });
   }
 
   ClipperPath64 *clipper_path64_ramer_douglas_peucker(void *mem,
                                                       ClipperPath64 *path,
                                                       double epsilon)
   {
-    return to_c(new (mem) Path64(RamerDouglasPeucker(*from_c(path), epsilon)));
+    return map_path64_half(mem, path, epsilon, [&](const Path64 &p) {
+      return RamerDouglasPeucker(p, epsilon);
+    });
   }
 
   ClipperPathD *clipper_pathd_ramer_douglas_peucker(void *mem, ClipperPathD *path,
                                                     double epsilon)
   {
-    return to_c(new (mem) PathD(RamerDouglasPeucker(*from_c(path), epsilon)));
+    return map_d_finite<PathD>(mem, path, epsilon, [&](const PathD &p) {
+      return RamerDouglasPeucker(p, epsilon);
+    });
   }
 
   ClipperPaths64 *clipper_paths64_ramer_douglas_peucker(void *mem,
                                                         ClipperPaths64 *paths,
                                                         double epsilon)
   {
-    return to_c(new (mem) Paths64(RamerDouglasPeucker(*from_c(paths), epsilon)));
+    return map_paths64_half(mem, paths, epsilon, [&](const Path64 &p) {
+      return RamerDouglasPeucker(p, epsilon);
+    });
   }
 
   ClipperPathsD *clipper_pathsd_ramer_douglas_peucker(void *mem,
                                                       ClipperPathsD *paths,
                                                       double epsilon)
   {
-    return to_c(new (mem) PathsD(RamerDouglasPeucker(*from_c(paths), epsilon)));
+    return map_d_finite<PathsD>(mem, paths, epsilon, [&](const PathsD &ps) {
+      return RamerDouglasPeucker(ps, epsilon);
+    });
   }
 
   ClipperPath64 *clipper_path64_strip_near_equal(void *mem, ClipperPath64 *path,
                                                  double max_dist_sqrd,
                                                  int is_closed_path)
   {
-    return to_c(new (mem) Path64(StripNearEqual(*from_c(path), max_dist_sqrd,
-                                                is_closed_path)));
+    return map_path64_half(mem, path, max_dist_sqrd, [&](const Path64 &p) {
+      return StripNearEqual(p, max_dist_sqrd, is_closed_path);
+    });
   }
 
   ClipperPathD *clipper_pathd_strip_near_equal(void *mem, ClipperPathD *path,
                                                double max_dist_sqrd,
                                                int is_closed_path)
   {
-    return to_c(new (mem) PathD(StripNearEqual(*from_c(path), max_dist_sqrd,
-                                               is_closed_path)));
+    return map_d_finite<PathD>(mem, path, max_dist_sqrd, [&](const PathD &p) {
+      return StripNearEqual(p, max_dist_sqrd, is_closed_path);
+    });
   }
 
   ClipperPaths64 *clipper_paths64_strip_near_equal(void *mem,
@@ -633,16 +1192,18 @@ extern "C"
                                                    double max_dist_sqrd,
                                                    int is_closed_paths)
   {
-    return to_c(new (mem) Paths64(StripNearEqual(*from_c(paths), max_dist_sqrd,
-                                                  is_closed_paths)));
+    return map_paths64_half(mem, paths, max_dist_sqrd, [&](const Path64 &p) {
+      return StripNearEqual(p, max_dist_sqrd, is_closed_paths);
+    });
   }
 
   ClipperPathsD *clipper_pathsd_strip_near_equal(void *mem, ClipperPathsD *paths,
                                                  double max_dist_sqrd,
                                                  int is_closed_paths)
   {
-    return to_c(new (mem) PathsD(StripNearEqual(*from_c(paths), max_dist_sqrd,
-                                                 is_closed_paths)));
+    return map_d_finite<PathsD>(mem, paths, max_dist_sqrd, [&](const PathsD &ps) {
+      return StripNearEqual(ps, max_dist_sqrd, is_closed_paths);
+    });
   }
 
   void clipper_path64_strip_duplicates(ClipperPath64 *path, int is_closed_path)
@@ -671,62 +1232,78 @@ extern "C"
 
   ClipperPath64 *clipper_pathd_to_path64(void *mem, ClipperPathD *path)
   {
-    return to_c(new (mem) Path64(TransformPath<int64_t, double>(*from_c(path))));
+    return emplace_c_with<Path64>(mem, [&]() -> Path64 {
+      return pathd_fits_i64(*from_c(path))
+                 ? TransformPath<int64_t, double>(*from_c(path))
+                 : Path64();
+    });
   }
 
   ClipperPathD *clipper_path64_to_pathd(void *mem, ClipperPath64 *path)
   {
-    return to_c(new (mem) PathD(TransformPath<double, int64_t>(*from_c(path))));
+    return emplace_c_with<PathD>(
+        mem, [&] { return TransformPath<double, int64_t>(*from_c(path)); });
   }
 
   ClipperPaths64 *clipper_pathsd_to_paths64(void *mem, ClipperPathsD *paths)
   {
-    return to_c(new (mem) Paths64(TransformPaths<int64_t, double>(*from_c(paths))));
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      return pathsd_fits_i64(*from_c(paths))
+                 ? TransformPaths<int64_t, double>(*from_c(paths))
+                 : Paths64();
+    });
   }
 
   ClipperPathsD *clipper_paths64_to_pathsd(void *mem, ClipperPaths64 *paths)
   {
-    return to_c(new (mem) PathsD(TransformPaths<double, int64_t>(*from_c(paths))));
+    return emplace_c_with<PathsD>(
+        mem, [&] { return TransformPaths<double, int64_t>(*from_c(paths)); });
   }
 
   ClipperPath64 *clipper_scale_pathd_to_path64(void *mem, ClipperPathD *path,
                                                double sx, double sy,
                                                int *error_code)
   {
-    int err = 0;
-    auto p = ScalePath<int64_t, double>(*from_c(path), sx, sy, err);
-    *error_code = err;
-    return to_c(new (mem) Path64(std::move(p)));
+    return scale_guarded<Path64>(
+        mem, sx, sy, error_code,
+        [&] { return path_fits_scaled_i64(*from_c(path), sx, sy); },
+        [&](int &err) {
+          return ScalePath<int64_t, double>(*from_c(path), sx, sy, err);
+        });
   }
 
   ClipperPathD *clipper_scale_path64_to_pathd(void *mem, ClipperPath64 *path,
                                               double sx, double sy,
                                               int *error_code)
   {
-    int err = 0;
-    auto p = ScalePath<double, int64_t>(*from_c(path), sx, sy, err);
-    *error_code = err;
-    return to_c(new (mem) PathD(std::move(p)));
+    return scale_guarded<PathD>(
+        mem, sx, sy, error_code, [] { return true; },
+        [&](int &err) {
+          return ScalePath<double, int64_t>(*from_c(path), sx, sy, err);
+        });
   }
 
   ClipperPaths64 *clipper_scale_pathsd_to_paths64(void *mem, ClipperPathsD *paths,
                                                   double sx, double sy,
                                                   int *error_code)
   {
-    int err = 0;
-    auto p = ScalePaths<int64_t, double>(*from_c(paths), sx, sy, err);
-    *error_code = err;
-    return to_c(new (mem) Paths64(std::move(p)));
+    return scale_guarded<Paths64>(
+        mem, sx, sy, error_code,
+        [&] { return paths_fits_scaled_i64(*from_c(paths), sx, sy); },
+        [&](int &err) {
+          return ScalePaths<int64_t, double>(*from_c(paths), sx, sy, err);
+        });
   }
 
   ClipperPathsD *clipper_scale_paths64_to_pathsd(void *mem, ClipperPaths64 *paths,
                                                  double sx, double sy,
                                                  int *error_code)
   {
-    int err = 0;
-    auto p = ScalePaths<double, int64_t>(*from_c(paths), sx, sy, err);
-    *error_code = err;
-    return to_c(new (mem) PathsD(std::move(p)));
+    return scale_guarded<PathsD>(
+        mem, sx, sy, error_code, [] { return true; },
+        [&](int &err) {
+          return ScalePaths<double, int64_t>(*from_c(paths), sx, sy, err);
+        });
   }
 
   // Minkowski
@@ -735,32 +1312,62 @@ extern "C"
                                                ClipperPath64 *path,
                                                int is_closed)
   {
-    return to_c(new (mem) Paths64(MinkowskiSum(*from_c(pattern), *from_c(path),
-                                               is_closed)));
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      return clipper2c_guards::minkowski_path64_in_range(*from_c(pattern),
+                                                         *from_c(path), true)
+                 ? MinkowskiSum(*from_c(pattern), *from_c(path), is_closed)
+                 : Paths64();
+    });
   }
 
   ClipperPathsD *clipper_pathd_minkowski_sum(void *mem, ClipperPathD *pattern,
                                              ClipperPathD *path, int is_closed,
                                              int precision)
   {
-    return to_c(new (mem) PathsD(MinkowskiSum(*from_c(pattern), *from_c(path),
-                                              is_closed, precision)));
+    return emplace_c_with<PathsD>(mem, [&]() -> PathsD {
+      if (!precision_in_range(precision))
+      {
+        return {};
+      }
+      const double scale = std::pow(10.0, precision);
+      return clipper2c_guards::minkowski_pathd_in_range(*from_c(pattern),
+                                                        *from_c(path), scale,
+                                                        true)
+                 ? MinkowskiSum(*from_c(pattern), *from_c(path), is_closed,
+                                precision)
+                 : PathsD();
+    });
   }
 
   ClipperPaths64 *clipper_path64_minkowski_diff(void *mem, ClipperPath64 *pattern,
                                                 ClipperPath64 *path,
                                                 int is_closed)
   {
-    return to_c(new (mem) Paths64(MinkowskiDiff(*from_c(pattern), *from_c(path),
-                                                is_closed)));
+    return emplace_c_with<Paths64>(mem, [&]() -> Paths64 {
+      return clipper2c_guards::minkowski_path64_in_range(*from_c(pattern),
+                                                         *from_c(path), false)
+                 ? MinkowskiDiff(*from_c(pattern), *from_c(path), is_closed)
+                 : Paths64();
+    });
   }
 
   ClipperPathsD *clipper_pathd_minkowski_diff(void *mem, ClipperPathD *pattern,
                                               ClipperPathD *path, int is_closed,
                                               int precision)
   {
-    return to_c(new (mem) PathsD(MinkowskiDiff(*from_c(pattern), *from_c(path),
-                                               is_closed, precision)));
+    return emplace_c_with<PathsD>(mem, [&]() -> PathsD {
+      if (!precision_in_range(precision))
+      {
+        return {};
+      }
+      const double scale = std::pow(10.0, precision);
+      return clipper2c_guards::minkowski_pathd_in_range(*from_c(pattern),
+                                                        *from_c(path), scale,
+                                                        false)
+                 ? MinkowskiDiff(*from_c(pattern), *from_c(path), is_closed,
+                                 precision)
+                 : PathsD();
+    });
   }
 
   ClipperPaths64 *clipper_paths64_minkowski_sum(void *mem, ClipperPath64 *pattern,
@@ -768,21 +1375,8 @@ extern "C"
                                                 int is_closed,
                                                 ClipperFillRule fillrule)
   {
-    const auto &ps = *from_c(paths);
-    const auto &pat = *from_c(pattern);
-    if (ps.empty() || pat.empty())
-    {
-      return to_c(new (mem) Paths64());
-    }
-    Paths64 summed;
-    summed.reserve(ps.size());
-    for (const auto &p : ps)
-    {
-      auto ss = MinkowskiSum(pat, p, is_closed != 0);
-      summed.insert(summed.end(), std::make_move_iterator(ss.begin()),
-                    std::make_move_iterator(ss.end()));
-    }
-    return to_c(new (mem) Paths64(Union(summed, from_c(fillrule))));
+    return minkowski_paths64_impl(mem, pattern, paths, is_closed, fillrule,
+                                  true);
   }
 
   ClipperPaths64 *clipper_paths64_minkowski_diff(void *mem,
@@ -791,21 +1385,8 @@ extern "C"
                                                  int is_closed,
                                                  ClipperFillRule fillrule)
   {
-    const auto &ps = *from_c(paths);
-    const auto &pat = *from_c(pattern);
-    if (ps.empty() || pat.empty())
-    {
-      return to_c(new (mem) Paths64());
-    }
-    Paths64 diffed;
-    diffed.reserve(ps.size());
-    for (const auto &p : ps)
-    {
-      auto ds = MinkowskiDiff(pat, p, is_closed != 0);
-      diffed.insert(diffed.end(), std::make_move_iterator(ds.begin()),
-                    std::make_move_iterator(ds.end()));
-    }
-    return to_c(new (mem) Paths64(Union(diffed, from_c(fillrule))));
+    return minkowski_paths64_impl(mem, pattern, paths, is_closed, fillrule,
+                                  false);
   }
 
   ClipperPathsD *clipper_pathsd_minkowski_sum(void *mem, ClipperPathD *pattern,
@@ -813,21 +1394,8 @@ extern "C"
                                               int precision,
                                               ClipperFillRule fillrule)
   {
-    const auto &ps = *from_c(paths);
-    const auto &pat = *from_c(pattern);
-    if (ps.empty() || pat.empty())
-    {
-      return to_c(new (mem) PathsD());
-    }
-    PathsD summed;
-    summed.reserve(ps.size());
-    for (const auto &p : ps)
-    {
-      auto ss = MinkowskiSum(pat, p, is_closed != 0, precision);
-      summed.insert(summed.end(), std::make_move_iterator(ss.begin()),
-                    std::make_move_iterator(ss.end()));
-    }
-    return to_c(new (mem) PathsD(Union(summed, from_c(fillrule), precision)));
+    return minkowski_pathsd_impl(mem, pattern, paths, is_closed, precision,
+                                 fillrule, true);
   }
 
   ClipperPathsD *clipper_pathsd_minkowski_diff(void *mem, ClipperPathD *pattern,
@@ -835,21 +1403,8 @@ extern "C"
                                                int is_closed, int precision,
                                                ClipperFillRule fillrule)
   {
-    const auto &ps = *from_c(paths);
-    const auto &pat = *from_c(pattern);
-    if (ps.empty() || pat.empty())
-    {
-      return to_c(new (mem) PathsD());
-    }
-    PathsD diffed;
-    diffed.reserve(ps.size());
-    for (const auto &p : ps)
-    {
-      auto ds = MinkowskiDiff(pat, p, is_closed != 0, precision);
-      diffed.insert(diffed.end(), std::make_move_iterator(ds.begin()),
-                    std::make_move_iterator(ds.end()));
-    }
-    return to_c(new (mem) PathsD(Union(diffed, from_c(fillrule), precision)));
+    return minkowski_pathsd_impl(mem, pattern, paths, is_closed, precision,
+                                 fillrule, false);
   }
 
   // Geometry
@@ -868,23 +1423,34 @@ extern "C"
                                      ClipperPoint64 c,
                                      double sin_sqrd_min_angle_rads)
   {
-    double cp = std::abs(point64_cross_product(a, b, c));
-    return (cp * cp) / (point64_distance_sqr(a, b) * point64_distance_sqr(b, c)) <
-           sin_sqrd_min_angle_rads;
+    const double denom = point64_distance_sqr(a, b) * point64_distance_sqr(b, c);
+    if (denom == 0.0)
+    {
+      return 1;
+    }
+    const double cp = std::abs(point64_cross_product(a, b, c));
+    return (cp * cp) / denom < sin_sqrd_min_angle_rads;
   }
 
   int clipper_pointd_near_collinear(ClipperPointD a, ClipperPointD b,
                                     ClipperPointD c,
                                     double sin_sqrd_min_angle_rads)
   {
-    double cp = std::abs(pointd_cross_product(a, b, c));
-    return (cp * cp) / (pointd_distance_sqr(a, b) * pointd_distance_sqr(b, c)) <
-           sin_sqrd_min_angle_rads;
+    const double denom = pointd_distance_sqr(a, b) * pointd_distance_sqr(b, c);
+    if (denom == 0.0)
+    {
+      return 1;
+    }
+    const double cp = std::abs(pointd_cross_product(a, b, c));
+    return (cp * cp) / denom < sin_sqrd_min_angle_rads;
   }
 
   double clipper_pathd_area(ClipperPathD *path) { return Area(*from_c(path)); }
 
-  double clipper_path64_area(ClipperPath64 *path) { return Area(*from_c(path)); }
+  double clipper_path64_area(ClipperPath64 *path)
+  {
+    return clipper2c_guards::area_path64_safe(*from_c(path));
+  }
 
   double clipper_pathsd_area(ClipperPathsD *paths)
   {
@@ -893,7 +1459,7 @@ extern "C"
 
   double clipper_paths64_area(ClipperPaths64 *paths)
   {
-    return Area(*from_c(paths));
+    return clipper2c_guards::area_paths64_safe(*from_c(paths));
   }
 
   int clipper_pathd_is_positive(ClipperPathD *path)
@@ -903,19 +1469,26 @@ extern "C"
 
   int clipper_path64_is_positive(ClipperPath64 *path)
   {
-    return IsPositive(*from_c(path));
+    return clipper2c_guards::area_path64_safe(*from_c(path)) >= 0.0;
   }
 
   ClipperPointInPolygonResult clipper_point_in_pathd(ClipperPathD *path,
                                                      ClipperPointD pt)
   {
+    if (!clipper2c_guards::pointd_in_max_coord(pt.x, pt.y) ||
+        !clipper2c_guards::pathd_in_max_coord(*from_c(path)))
+    {
+      return to_c(PointInPolygonResult::IsOutside);
+    }
     return to_c(PointInPolygon(from_c(pt), *from_c(path)));
   }
 
   ClipperPointInPolygonResult clipper_point_in_path64(ClipperPath64 *path,
                                                       ClipperPoint64 pt)
   {
-    return to_c(PointInPolygon(from_c(pt), *from_c(path)));
+    const auto &p = *from_c(path);
+    return to_c(clipper2c_guards::point_in_polygon64_safe(p.data(), p.size(),
+                                                          from_c(pt)));
   }
 
   // memory size
@@ -929,47 +1502,81 @@ extern "C"
   size_t clipper_polytree64_size() { return sizeof(PolyTree64); }
   size_t clipper_polytreed_size() { return sizeof(PolyTreeD); }
   size_t clipper_clipper64_size() { return sizeof(Clipper64); }
-  size_t clipper_clipperd_size() { return sizeof(ClipperD); }
-  size_t clipper_clipperoffset_size() { return sizeof(ClipperOffset); }
+  size_t clipper_clipperd_size() { return sizeof(ClipperDHandle); }
+  size_t clipper_clipperoffset_size() { return sizeof(ClipperOffsetHandle); }
   size_t clipper_svgwriter_size() { return sizeof(SvgWriter); }
   size_t clipper_svgreader_size() { return sizeof(SvgReader); }
 
   // destruction
 
-  void clipper_destruct_path64(ClipperPath64 *p) { from_c(p)->~Path64(); }
-  void clipper_destruct_pathd(ClipperPathD *p) { from_c(p)->~PathD(); }
-  void clipper_destruct_paths64(ClipperPaths64 *p) { from_c(p)->~Paths64(); }
-  void clipper_destruct_pathsd(ClipperPathsD *p) { from_c(p)->~PathsD(); }
-  void clipper_destruct_rect64(ClipperRect64 *p) { from_c(p)->~Rect64(); }
-  void clipper_destruct_rectd(ClipperRectD *p) { from_c(p)->~RectD(); }
+  void clipper_destruct_path64(ClipperPath64 *p)
+  {
+    if (p != nullptr)
+      from_c(p)->~Path64();
+  }
+  void clipper_destruct_pathd(ClipperPathD *p)
+  {
+    if (p != nullptr)
+      from_c(p)->~PathD();
+  }
+  void clipper_destruct_paths64(ClipperPaths64 *p)
+  {
+    if (p != nullptr)
+      from_c(p)->~Paths64();
+  }
+  void clipper_destruct_pathsd(ClipperPathsD *p)
+  {
+    if (p != nullptr)
+      from_c(p)->~PathsD();
+  }
+  void clipper_destruct_rect64(ClipperRect64 *p)
+  {
+    if (p != nullptr)
+      from_c(p)->~Rect64();
+  }
+  void clipper_destruct_rectd(ClipperRectD *p)
+  {
+    if (p != nullptr)
+      from_c(p)->~RectD();
+  }
   void clipper_destruct_polytree64(ClipperPolyTree64 *p)
   {
-    from_c(p)->~PolyTree64();
+    if (p != nullptr)
+      from_c(p)->~PolyTree64();
   }
   void clipper_destruct_polytreed(ClipperPolyTreeD *p)
   {
-    from_c(p)->~PolyTreeD();
+    if (p != nullptr)
+      from_c(p)->~PolyTreeD();
   }
   void clipper_destruct_clipper64(ClipperClipper64 *p)
   {
-    from_c(p)->~Clipper64();
+    if (p != nullptr)
+      from_c(p)->~Clipper64();
   }
-  void clipper_destruct_clipperd(ClipperClipperD *p) { from_c(p)->~ClipperD(); }
+  void clipper_destruct_clipperd(ClipperClipperD *p)
+  {
+    if (p != nullptr)
+      from_c(p)->~ClipperDHandle();
+  }
   void clipper_destruct_clipperoffset(ClipperClipperOffset *p)
   {
-    from_c(p)->~ClipperOffset();
+    if (p != nullptr)
+      from_c(p)->~ClipperOffsetHandle();
   }
   void clipper_destruct_svgwriter(ClipperSvgWriter *p)
   {
-    from_c(p)->~SvgWriter();
+    if (p != nullptr)
+      from_c(p)->~SvgWriter();
   }
   void clipper_destruct_svgreader(ClipperSvgReader *p)
   {
-    from_c(p)->~SvgReader();
+    if (p != nullptr)
+      from_c(p)->~SvgReader();
   }
 
   // pointer free + destruction
-  void* clipper_allocate(size_t size) { return ::operator new(size); }
+  void *clipper_allocate(size_t size) { return ::operator new(size, std::nothrow); }
   void clipper_delete_path64(ClipperPath64 *p) { delete from_c(p); }
   void clipper_delete_pathd(ClipperPathD *p) { delete from_c(p); }
   void clipper_delete_paths64(ClipperPaths64 *p) { delete from_c(p); }

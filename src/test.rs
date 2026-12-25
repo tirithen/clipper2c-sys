@@ -110,6 +110,84 @@ unsafe extern "C" {
         sy: f64,
         error_code: *mut c_int,
     ) -> *mut ClipperPathD;
+    fn clipper_point64_distance(a: ClipperPoint64, b: ClipperPoint64) -> f64;
+    fn clipper_point64_near_collinear(
+        a: ClipperPoint64,
+        b: ClipperPoint64,
+        c: ClipperPoint64,
+        sin_sqrd_min_angle_rads: f64,
+    ) -> c_int;
+    fn clipper_pointd_near_collinear(
+        a: ClipperPointD,
+        b: ClipperPointD,
+        c: ClipperPointD,
+        sin_sqrd_min_angle_rads: f64,
+    ) -> c_int;
+    fn clipper_destruct_path64(p: *mut ClipperPath64);
+    fn clipper_destruct_paths64(p: *mut ClipperPaths64);
+    fn clipper_svgwriter_set_coords_style(
+        w: *mut ClipperSvgWriter,
+        font_name: *const c_char,
+        font_color: u32,
+        font_size: u32,
+    );
+    fn clipper_svgwriter_add_text(
+        w: *mut ClipperSvgWriter,
+        text: *const c_char,
+        font_color: u32,
+        font_size: u32,
+        x: c_int,
+        y: c_int,
+    );
+    fn clipper_path64_ellipse(
+        mem: *mut c_void,
+        center: ClipperPoint64,
+        radius_x: f64,
+        radius_y: f64,
+        steps: c_int,
+    ) -> *mut ClipperPath64;
+    fn clipper_pathd_ellipse(
+        mem: *mut c_void,
+        center: ClipperPointD,
+        radius_x: f64,
+        radius_y: f64,
+        steps: c_int,
+    ) -> *mut ClipperPathD;
+    fn clipper_rect64_midpoint(r: *mut ClipperRect64) -> ClipperPoint64;
+    fn clipper_rect64_scale_mut(r: *mut ClipperRect64, scale: f64);
+    fn clipper_paths64_scale(
+        mem: *mut c_void,
+        paths: *mut ClipperPaths64,
+        sx: f64,
+        sy: f64,
+        error_code: *mut c_int,
+    ) -> *mut ClipperPaths64;
+    fn clipper_pathd_rect_clip(
+        mem: *mut c_void,
+        rect: *mut ClipperRectD,
+        path: *mut ClipperPathD,
+        precision: c_int,
+    ) -> *mut ClipperPathsD;
+    fn clipper_pathsd_union(
+        mem: *mut c_void,
+        subjects: *mut ClipperPathsD,
+        clips: *mut ClipperPathsD,
+        fillrule: ClipperFillRule,
+        decimal_prec: c_int,
+    ) -> *mut ClipperPathsD;
+    fn clipper_pathd_trim_collinear(
+        mem: *mut c_void,
+        path: *mut ClipperPathD,
+        precision: c_int,
+        is_open_path: c_int,
+    ) -> *mut ClipperPathD;
+    fn clipper_path64_is_positive(path: *mut ClipperPath64) -> c_int;
+    fn clipper_paths64_rect_clip(
+        mem: *mut c_void,
+        rect: *mut ClipperRect64,
+        paths: *mut ClipperPaths64,
+    ) -> *mut ClipperPaths64;
+    fn clipper_polytree64_fully_contains_children(pt: *mut ClipperPolyTree64) -> c_int;
 }
 
 #[repr(C)]
@@ -1935,6 +2013,122 @@ fn precision_out_of_range_gives_an_empty_result() {
 }
 
 #[test]
+fn test_do_horizontal_topx_extrapolation_no_overflow() {
+    const MAX_COORD: i64 = i64::MAX >> 2;
+    // Horizontal edge at y = 0 whose next vertex drops near -MAX_COORD, paired
+    // with a shallow nearly-horizontal edge (dx ~ MAX_COORD) passing through (0, 0).
+    // Extrapolating the shallow edge to y = -MAX_COORD exceeds INT64_MAX unless TopX clamps.
+    let mut subj_pts = [
+        ClipperPoint64 {
+            x: -MAX_COORD,
+            y: -MAX_COORD,
+        },
+        ClipperPoint64 { x: 0, y: 0 },
+        ClipperPoint64 { x: MAX_COORD, y: 0 },
+        ClipperPoint64 {
+            x: MAX_COORD,
+            y: -MAX_COORD,
+        },
+    ];
+    let mut clip_pts = [
+        ClipperPoint64 {
+            x: -MAX_COORD,
+            y: -1,
+        },
+        ClipperPoint64 { x: 0, y: 0 },
+        ClipperPoint64 { x: MAX_COORD, y: 1 },
+        ClipperPoint64 {
+            x: MAX_COORD,
+            y: MAX_COORD,
+        },
+        ClipperPoint64 {
+            x: -MAX_COORD,
+            y: MAX_COORD,
+        },
+    ];
+    unsafe {
+        let subj_p = make_path64(&mut subj_pts);
+        let subj =
+            clipper_paths64_of_paths(alloc(clipper_paths64_size()), [subj_p].as_mut_ptr(), 1);
+        let clip_p = make_path64(&mut clip_pts);
+        let clip =
+            clipper_paths64_of_paths(alloc(clipper_paths64_size()), [clip_p].as_mut_ptr(), 1);
+        let c64 = clipper_clipper64(alloc(clipper_clipper64_size()));
+        let closed = clipper_paths64(alloc(clipper_paths64_size()));
+        let open = clipper_paths64(alloc(clipper_paths64_size()));
+        clipper_clipper64_add_subject(c64, subj);
+        clipper_clipper64_add_clip(c64, clip);
+        assert_eq!(
+            clipper_clipper64_execute(
+                c64,
+                ClipperClipType_UNION,
+                ClipperFillRule_NON_ZERO,
+                closed,
+                open
+            ),
+            1
+        );
+        clipper_delete_paths64(open);
+        clipper_delete_paths64(closed);
+        clipper_delete_clipper64(c64);
+        clipper_delete_paths64(clip);
+        clipper_delete_path64(clip_p);
+        clipper_delete_paths64(subj);
+        clipper_delete_path64(subj_p);
+    }
+}
+
+#[test]
+fn test_simplify_open_vs_closed_semantics() {
+    // Legacy `clipper_path64_simplify` forwards `is_open_path` directly to
+    // Clipper2's `isClosedPath` without negation for 0.2.x compatibility
+    // (fixed in 0.3.0): `0` preserves open endpoints and `1` closes the seam.
+    let mut open_pts = vec![
+        ClipperPoint64 { x: 0, y: 0 },
+        ClipperPoint64 { x: 5, y: 0 },
+        ClipperPoint64 { x: 10, y: 0 },
+        ClipperPoint64 { x: 10, y: 10 },
+        ClipperPoint64 { x: 0, y: 10 },
+    ];
+    let mut closed_seam = vec![
+        ClipperPoint64 { x: 5, y: 0 },
+        ClipperPoint64 { x: 10, y: 0 },
+        ClipperPoint64 { x: 10, y: 10 },
+        ClipperPoint64 { x: 0, y: 10 },
+        ClipperPoint64 { x: 0, y: 0 },
+    ];
+
+    unsafe {
+        let open_in = make_path64(&mut open_pts);
+        let open_out = clipper_path64_simplify(alloc(clipper_path64_size()), open_in, 0.0, 0);
+        let open_res: Vec<(i64, i64)> = (0..clipper_path64_length(open_out))
+            .map(|i| {
+                let pt = clipper_path64_get_point(open_out, i as i32);
+                (pt.x, pt.y)
+            })
+            .collect();
+        assert_eq!(open_res.first(), Some(&(0, 0)));
+        assert_eq!(open_res.last(), Some(&(0, 10)));
+        assert!(!open_res.contains(&(5, 0)));
+        clipper_delete_path64(open_out);
+        clipper_delete_path64(open_in);
+
+        let closed_in = make_path64(&mut closed_seam);
+        let closed_out = clipper_path64_simplify(alloc(clipper_path64_size()), closed_in, 0.0, 1);
+        let closed_res: Vec<(i64, i64)> = (0..clipper_path64_length(closed_out))
+            .map(|i| {
+                let pt = clipper_path64_get_point(closed_out, i as i32);
+                (pt.x, pt.y)
+            })
+            .collect();
+        assert!(!closed_res.contains(&(5, 0)));
+        assert_eq!(closed_res.len(), 4);
+        clipper_delete_path64(closed_out);
+        clipper_delete_path64(closed_in);
+    }
+}
+
+#[test]
 fn test_pathsd_minkowski_preserves_precision() {
     let mut pattern = vec![
         ClipperPointD {
@@ -1999,54 +2193,509 @@ fn test_pathsd_minkowski_preserves_precision() {
 }
 
 #[test]
-fn test_do_horizontal_topx_extrapolation_no_overflow() {
-    const MAX_COORD: i64 = i64::MAX >> 2;
-    // Horizontal edge at y = 0 whose next vertex drops near -MAX_COORD, paired
-    // with a shallow nearly-horizontal edge (dx ~ MAX_COORD) passing through (0, 0).
-    // Extrapolating the shallow edge to y = -MAX_COORD exceeds INT64_MAX unless TopX clamps.
-    let mut subj_pts = [
-        ClipperPoint64 {
-            x: -MAX_COORD,
-            y: -MAX_COORD,
-        },
-        ClipperPoint64 { x: 0, y: 0 },
-        ClipperPoint64 { x: MAX_COORD, y: 0 },
-        ClipperPoint64 {
-            x: MAX_COORD,
-            y: -MAX_COORD,
-        },
-    ];
-    let mut clip_pts = [
-        ClipperPoint64 {
-            x: -MAX_COORD,
-            y: -1,
-        },
-        ClipperPoint64 { x: 0, y: 0 },
-        ClipperPoint64 { x: MAX_COORD, y: 1 },
-        ClipperPoint64 {
-            x: MAX_COORD,
-            y: MAX_COORD,
-        },
-        ClipperPoint64 {
-            x: -MAX_COORD,
-            y: MAX_COORD,
-        },
-    ];
+fn test_glue_null_oob_overflow_and_non_finite_guards() {
     unsafe {
-        let subj_p = make_path64(&mut subj_pts);
-        let subj =
-            clipper_paths64_of_paths(alloc(clipper_paths64_size()), [subj_p].as_mut_ptr(), 1);
-        let clip_p = make_path64(&mut clip_pts);
-        let clip =
-            clipper_paths64_of_paths(alloc(clipper_paths64_size()), [clip_p].as_mut_ptr(), 1);
-        let c64 = clipper_clipper64(alloc(clipper_clipper64_size()));
-        let closed = clipper_paths64(alloc(clipper_paths64_size()));
-        let open = clipper_paths64(alloc(clipper_paths64_size()));
-        clipper_clipper64_add_subject(c64, subj);
-        clipper_clipper64_add_clip(c64, clip);
+        // Extreme i64 distance / near-collinear without signed overflow UB.
+        let p_min = ClipperPoint64 {
+            x: i64::MIN,
+            y: i64::MIN,
+        };
+        let p_max = ClipperPoint64 {
+            x: i64::MAX,
+            y: i64::MAX,
+        };
+        let dist = clipper_point64_distance(p_min, p_max);
+        assert!(dist.is_finite() && dist > 1e19);
+        assert_eq!(clipper_point64_near_collinear(p_min, p_max, p_min, 1e-6), 1);
+
+        // Coincident points must return 1 without dividing 0.0 / 0.0.
+        let zero64 = ClipperPoint64 { x: 0, y: 0 };
         assert_eq!(
-            clipper_clipper64_execute(
-                c64,
+            clipper_point64_near_collinear(zero64, zero64, zero64, 1e-6),
+            1
+        );
+        let zerod = ClipperPointD { x: 0.0, y: 0.0 };
+        assert_eq!(clipper_pointd_near_collinear(zerod, zerod, zerod, 1e-6), 1);
+
+        // Scale wrappers allow null error_code.
+        let mut pts = vec![
+            ClipperPoint64 { x: 0, y: 0 },
+            ClipperPoint64 { x: 10, y: 0 },
+            ClipperPoint64 { x: 10, y: 10 },
+            ClipperPoint64 { x: 0, y: 10 },
+        ];
+        let p = make_path64(&mut pts);
+        let scaled =
+            clipper_path64_scale(alloc(clipper_path64_size()), p, 2.0, 2.0, ptr::null_mut());
+        assert_eq!(clipper_path64_length(scaled), 4);
+        clipper_delete_path64(scaled);
+        let scaled_d = clipper_scale_path64_to_pathd(
+            alloc(clipper_pathd_size()),
+            p,
+            2.0,
+            2.0,
+            ptr::null_mut(),
+        );
+        assert_eq!(clipper_pathd_length(scaled_d), 4);
+        clipper_delete_pathd(scaled_d);
+
+        // SVG wrappers handle null pointers cleanly.
+        let writer = clipper_svgwriter(alloc(clipper_svgwriter_size()), 2);
+        clipper_svgwriter_set_coords_style(writer, ptr::null(), 0, 12);
+        clipper_svgwriter_add_text(writer, ptr::null(), 0, 12, 0, 0);
+        assert_eq!(
+            clipper_svgwriter_save_to_file(writer, ptr::null(), 100, 100, 0),
+            0
+        );
+        clipper_delete_svgwriter(writer);
+        let reader = clipper_svgreader(alloc(clipper_svgreader_size()));
+        clipper_svgreader_load_from_file(reader, ptr::null());
+        clipper_delete_svgreader(reader);
+
+        // PolyTree get_child bounds-checks idx.
+        let tree64 = clipper_polytree64(alloc(clipper_polytree64_size()), ptr::null_mut());
+        assert!(clipper_polytree64_get_child(tree64, 0).is_null());
+        clipper_polytree64_add_child(tree64, p);
+        assert!(!clipper_polytree64_get_child(tree64, 0).is_null());
+        assert!(clipper_polytree64_get_child(tree64, 1).is_null());
+        clipper_delete_polytree64(tree64);
+
+        let treed = clipper_polytreed(alloc(clipper_polytreed_size()), ptr::null_mut());
+        assert!(clipper_polytreed_get_child(treed, 0).is_null());
+        clipper_delete_polytreed(treed);
+
+        // Null mem returns null across representative constructors.
+        assert!(clipper_path64(ptr::null_mut()).is_null());
+        assert!(clipper_clipper64(ptr::null_mut()).is_null());
+        assert!(clipper_clipperoffset(ptr::null_mut(), 2.0, 0.0, 0, 0).is_null());
+        assert!(clipper_polytree64(ptr::null_mut(), ptr::null_mut()).is_null());
+        assert!(clipper_rect64(ptr::null_mut(), 0, 0, 10, 10).is_null());
+        assert!(clipper_svgreader(ptr::null_mut()).is_null());
+
+        // Null destructors are safe no-ops.
+        clipper_destruct_path64(ptr::null_mut());
+        clipper_destruct_paths64(ptr::null_mut());
+
+        // Non-finite floats on inflate, offset, simplify, and RDP.
+        let ps = clipper_paths64_of_paths(alloc(clipper_paths64_size()), [p].as_mut_ptr(), 1);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let inf = clipper_paths64_inflate(
+                alloc(clipper_paths64_size()),
+                ps,
+                bad,
+                ClipperJoinType_ROUND_JOIN,
+                ClipperEndType_POLYGON_END,
+                2.0,
+            );
+            assert_eq!(clipper_paths64_length(inf), 0);
+            clipper_delete_paths64(inf);
+
+            let co = clipper_clipperoffset(alloc(clipper_clipperoffset_size()), 2.0, 0.0, 0, 0);
+            clipper_clipperoffset_add_paths64(
+                co,
+                ps,
+                ClipperJoinType_ROUND_JOIN,
+                ClipperEndType_POLYGON_END,
+            );
+            let co_out = clipper_clipperoffset_execute(alloc(clipper_paths64_size()), co, bad);
+            assert_eq!(clipper_paths64_length(co_out), 0);
+            clipper_delete_paths64(co_out);
+            clipper_delete_clipperoffset(co);
+
+            let simp = clipper_path64_simplify(alloc(clipper_path64_size()), p, bad, 0);
+            assert_eq!(clipper_path64_length(simp), 4);
+            clipper_delete_path64(simp);
+
+            let rdp = clipper_path64_ramer_douglas_peucker(alloc(clipper_path64_size()), p, bad);
+            assert_eq!(clipper_path64_length(rdp), 4);
+            clipper_delete_path64(rdp);
+        }
+
+        clipper_delete_paths64(ps);
+        clipper_delete_path64(p);
+    }
+}
+
+#[test]
+fn test_ellipse_minkowski_rect_scale_and_translate_guards() {
+    const MAX_COORD: i64 = i64::MAX >> 2;
+
+    unsafe {
+        // 1. Ellipse negative steps and non-finite radii.
+        let c64 = ClipperPoint64 { x: 0, y: 0 };
+        let cd = ClipperPointD { x: 0.0, y: 0.0 };
+        let e64_neg = clipper_path64_ellipse(alloc(clipper_path64_size()), c64, 10.0, 10.0, -1);
+        assert!(clipper_path64_length(e64_neg) > 0);
+        clipper_delete_path64(e64_neg);
+        for bad in [f64::NAN, f64::INFINITY] {
+            let e64 = clipper_path64_ellipse(alloc(clipper_path64_size()), c64, bad, 10.0, 8);
+            assert_eq!(clipper_path64_length(e64), 0);
+            clipper_delete_path64(e64);
+            let ed = clipper_pathd_ellipse(alloc(clipper_pathd_size()), cd, 10.0, bad, 8);
+            assert_eq!(clipper_pathd_length(ed), 0);
+            clipper_delete_pathd(ed);
+        }
+
+        // 2. PathD Minkowski out-of-range precision.
+        let mut pat_d = vec![
+            ClipperPointD { x: 0.0, y: 0.0 },
+            ClipperPointD { x: 1.0, y: 0.0 },
+            ClipperPointD { x: 1.0, y: 1.0 },
+        ];
+        let pd = make_pathd(&mut pat_d);
+        let psd = clipper_pathsd_of_paths(alloc(clipper_pathsd_size()), [pd].as_mut_ptr(), 1);
+        for bad_prec in [400, -400, 9, -9] {
+            let m1 = clipper_pathd_minkowski_sum(alloc(clipper_pathsd_size()), pd, pd, 1, bad_prec);
+            assert_eq!(clipper_pathsd_length(m1), 0);
+            clipper_delete_pathsd(m1);
+            let m2 =
+                clipper_pathd_minkowski_diff(alloc(clipper_pathsd_size()), pd, pd, 1, bad_prec);
+            assert_eq!(clipper_pathsd_length(m2), 0);
+            clipper_delete_pathsd(m2);
+            let m3 = clipper_pathsd_minkowski_sum(
+                alloc(clipper_pathsd_size()),
+                pd,
+                psd,
+                1,
+                bad_prec,
+                ClipperFillRule_NON_ZERO,
+            );
+            assert_eq!(clipper_pathsd_length(m3), 0);
+            clipper_delete_pathsd(m3);
+            let m4 = clipper_pathsd_minkowski_diff(
+                alloc(clipper_pathsd_size()),
+                pd,
+                psd,
+                1,
+                bad_prec,
+                ClipperFillRule_NON_ZERO,
+            );
+            assert_eq!(clipper_pathsd_length(m4), 0);
+            clipper_delete_pathsd(m4);
+        }
+        clipper_delete_pathsd(psd);
+        clipper_delete_pathd(pd);
+
+        // 3. Rect64 scale / width / height / midpoint & RectD RectClip guards.
+        let r64 = clipper_rect64(
+            alloc(clipper_rect64_size()),
+            i64::MIN,
+            i64::MIN,
+            i64::MAX,
+            i64::MAX,
+        );
+        assert_eq!(clipper_rect64_width(r64), i64::MAX);
+        assert_eq!(clipper_rect64_height(r64), i64::MAX);
+        let mid = clipper_rect64_midpoint(r64);
+        assert_eq!((mid.x, mid.y), (0, 0));
+        for bad in [f64::NAN, f64::INFINITY, 1e30] {
+            clipper_rect64_scale_mut(r64, bad);
+            let scaled = clipper_rect64_scale(alloc(clipper_rect64_size()), r64, bad);
+            assert!(!scaled.is_null());
+            clipper_delete_rect64(scaled);
+        }
+        clipper_delete_rect64(r64);
+
+        let mut p_ok = vec![
+            ClipperPointD { x: 0.0, y: 0.0 },
+            ClipperPointD { x: 1.0, y: 0.0 },
+            ClipperPointD { x: 1.0, y: 1.0 },
+        ];
+        let pd_ok = make_pathd(&mut p_ok);
+        for bad in [f64::NAN, 1e300] {
+            let rd = clipper_rectd(alloc(clipper_rectd_size()), 0.0, 0.0, bad, 10.0);
+            let rc = clipper_pathd_rect_clip(alloc(clipper_pathsd_size()), rd, pd_ok, 2);
+            assert_eq!(clipper_pathsd_length(rc), 0);
+            clipper_delete_pathsd(rc);
+            clipper_delete_rectd(rd);
+        }
+        clipper_delete_pathd(pd_ok);
+
+        // 4. ScalePath / ScalePaths / TransformPath guards (NaN, Inf, negative overflow).
+        let mut big_pts = vec![
+            ClipperPoint64 {
+                x: MAX_COORD,
+                y: MAX_COORD,
+            },
+            ClipperPoint64 { x: MAX_COORD, y: 0 },
+        ];
+        let big_p = make_path64(&mut big_pts);
+        let big_ps =
+            clipper_paths64_of_paths(alloc(clipper_paths64_size()), [big_p].as_mut_ptr(), 1);
+        let mut err: c_int;
+        for (sx, sy, expected_nonzero) in [
+            (f64::NAN, 1.0, true),
+            (f64::INFINITY, 1.0, true),
+            (-1e10, 1.0, true),
+        ] {
+            err = 0;
+            let sp = clipper_path64_scale(alloc(clipper_path64_size()), big_p, sx, sy, &mut err);
+            assert_eq!(clipper_path64_length(sp), 0);
+            assert_eq!(err != 0, expected_nonzero);
+            clipper_delete_path64(sp);
+
+            err = 0;
+            let sps =
+                clipper_paths64_scale(alloc(clipper_paths64_size()), big_ps, sx, sy, &mut err);
+            assert_eq!(clipper_paths64_length(sps), 0);
+            assert_eq!(err != 0, expected_nonzero);
+            clipper_delete_paths64(sps);
+        }
+        let mut inf_d = vec![ClipperPointD {
+            x: f64::INFINITY,
+            y: 0.0,
+        }];
+        let pd_inf = make_pathd(&mut inf_d);
+        let p64_from_inf = clipper_pathd_to_path64(alloc(clipper_path64_size()), pd_inf);
+        assert_eq!(clipper_path64_length(p64_from_inf), 0);
+        clipper_delete_path64(p64_from_inf);
+        err = 0;
+        let scaled_from_inf =
+            clipper_scale_pathd_to_path64(alloc(clipper_path64_size()), pd_inf, 1.0, 1.0, &mut err);
+        assert_eq!(clipper_path64_length(scaled_from_inf), 0);
+        assert_ne!(err, 0);
+        clipper_delete_path64(scaled_from_inf);
+        clipper_delete_pathd(pd_inf);
+
+        // 5. Saturating translate (no signed int64 overflow UB).
+        let translated =
+            clipper_path64_translate(alloc(clipper_path64_size()), big_p, i64::MAX, 10);
+        let tp = clipper_path64_get_point(translated, 0);
+        assert_eq!(tp.x, i64::MAX);
+        assert_eq!(tp.y, MAX_COORD + 10);
+        clipper_delete_path64(translated);
+
+        clipper_delete_paths64(big_ps);
+        clipper_delete_path64(big_p);
+    }
+}
+
+#[test]
+fn test_offset_steps_legacy_overflow_nan_and_precision_guards() {
+    let alloc = |sz: usize| unsafe {
+        let p = clipper_allocate(sz);
+        assert!(!p.is_null());
+        p
+    };
+
+    unsafe {
+        let make_path64 = |pts: &mut [ClipperPoint64]| {
+            clipper_path64_of_points(alloc(clipper_path64_size()), pts.as_mut_ptr(), pts.len())
+        };
+        let make_pathd = |pts: &mut [ClipperPointD]| {
+            clipper_pathd_of_points(alloc(clipper_pathd_size()), pts.as_mut_ptr(), pts.len())
+        };
+
+        // 1. Round-join huge delta + tiny arc_tolerance (no int overflow / OOM).
+        let mut sq_pts = vec![
+            ClipperPoint64 { x: 0, y: 0 },
+            ClipperPoint64 { x: 100, y: 0 },
+            ClipperPoint64 { x: 100, y: 100 },
+            ClipperPoint64 { x: 0, y: 100 },
+        ];
+        let sq_p = make_path64(&mut sq_pts);
+        let co = clipper_clipperoffset(alloc(clipper_clipperoffset_size()), 2.0, 1e-6, 0, 0);
+        clipper_clipperoffset_add_path64(
+            co,
+            sq_p,
+            ClipperJoinType_ROUND_JOIN,
+            ClipperEndType_POLYGON_END,
+        );
+        let co_out = clipper_clipperoffset_execute(alloc(clipper_paths64_size()), co, 2e9);
+        assert_eq!(clipper_paths64_length(co_out), 0);
+        clipper_delete_paths64(co_out);
+        clipper_delete_clipperoffset(co);
+
+        // 2. Precision above 2^53 for distance and near_collinear.
+        let base = 10_000_000_000_000_000_i64;
+        let a = ClipperPoint64 { x: base, y: 0 };
+        let b = ClipperPoint64 { x: base + 1, y: 0 };
+        let c = ClipperPoint64 { x: base + 1, y: 1 };
+        assert_eq!(clipper_point64_distance(a, b), 1.0);
+        assert_eq!(clipper_point64_near_collinear(a, b, c, 0.01), 0);
+
+        // 3. NaN / out-of-range PointD guards.
+        let mut nan_pts = vec![
+            ClipperPointD {
+                x: f64::NAN,
+                y: 0.0,
+            },
+            ClipperPointD { x: 1.0, y: 0.0 },
+            ClipperPointD { x: 1.0, y: 1.0 },
+        ];
+        let nan_pd = make_pathd(&mut nan_pts);
+        let nan_psd =
+            clipper_pathsd_of_paths(alloc(clipper_pathsd_size()), [nan_pd].as_mut_ptr(), 1);
+        let u = clipper_pathsd_union(
+            alloc(clipper_pathsd_size()),
+            nan_psd,
+            nan_psd,
+            ClipperFillRule_NON_ZERO,
+            2,
+        );
+        assert_eq!(clipper_pathsd_length(u), 0);
+        clipper_delete_pathsd(u);
+
+        let inf_d = clipper_pathsd_inflate(
+            alloc(clipper_pathsd_size()),
+            nan_psd,
+            1.0,
+            ClipperJoinType_ROUND_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            2,
+        );
+        assert_eq!(clipper_pathsd_length(inf_d), 0);
+        clipper_delete_pathsd(inf_d);
+
+        let tc_d = clipper_pathd_trim_collinear(alloc(clipper_pathd_size()), nan_pd, 2, 0);
+        assert_eq!(clipper_pathd_length(tc_d), 0);
+        clipper_delete_pathd(tc_d);
+
+        let cd = clipper_clipperd(alloc(clipper_clipperd_size()), 2);
+        clipper_clipperd_add_subject(cd, nan_psd);
+        let out_cd = clipper_pathsd(alloc(clipper_pathsd_size()));
+        let open_cd = clipper_pathsd(alloc(clipper_pathsd_size()));
+        assert_eq!(
+            clipper_clipperd_execute(
+                cd,
+                ClipperClipType_UNION,
+                ClipperFillRule_NON_ZERO,
+                out_cd,
+                open_cd
+            ),
+            1
+        );
+        assert_eq!(clipper_pathsd_length(out_cd), 0);
+        clipper_delete_pathsd(open_cd);
+        clipper_delete_pathsd(out_cd);
+        clipper_delete_clipperd(cd);
+
+        let ell_nan = clipper_pathd_ellipse(
+            alloc(clipper_pathd_size()),
+            ClipperPointD {
+                x: f64::NAN,
+                y: 0.0,
+            },
+            5.0,
+            5.0,
+            8,
+        );
+        assert_eq!(clipper_pathd_length(ell_nan), 0);
+        clipper_delete_pathd(ell_nan);
+
+        clipper_delete_pathsd(nan_psd);
+        clipper_delete_pathd(nan_pd);
+
+        // 4. Legacy 64-bit overflow guards.
+        let mut extreme_pts = vec![
+            ClipperPoint64 {
+                x: i64::MIN,
+                y: i64::MIN,
+            },
+            ClipperPoint64 {
+                x: i64::MAX,
+                y: i64::MIN,
+            },
+            ClipperPoint64 {
+                x: i64::MAX,
+                y: i64::MAX,
+            },
+            ClipperPoint64 {
+                x: i64::MIN,
+                y: i64::MAX,
+            },
+        ];
+        let ex_p = make_path64(&mut extreme_pts);
+        let ex_ps = clipper_paths64_of_paths(alloc(clipper_paths64_size()), [ex_p].as_mut_ptr(), 1);
+        assert!(clipper_path64_area(ex_p).is_finite());
+        assert!(clipper_paths64_area(ex_ps).is_finite());
+        let _ = clipper_path64_is_positive(ex_p);
+        assert_eq!(
+            clipper_point_in_path64(ex_p, ClipperPoint64 { x: 0, y: 0 }),
+            ClipperPointInPolygonResult_IS_INSIDE
+        );
+
+        let msum = clipper_path64_minkowski_sum(alloc(clipper_paths64_size()), ex_p, ex_p, 1);
+        assert_eq!(clipper_paths64_length(msum), 0);
+        clipper_delete_paths64(msum);
+
+        let tc64 = clipper_path64_trim_collinear(alloc(clipper_path64_size()), ex_p, 0);
+        assert_eq!(clipper_path64_length(tc64), 4);
+        clipper_delete_path64(tc64);
+
+        let rdp = clipper_path64_ramer_douglas_peucker(alloc(clipper_path64_size()), ex_p, 1.0);
+        assert_eq!(clipper_path64_length(rdp), 4);
+        clipper_delete_path64(rdp);
+
+        let sne = clipper_path64_strip_near_equal(alloc(clipper_path64_size()), ex_p, 1.0, 1);
+        assert_eq!(clipper_path64_length(sne), 4);
+        clipper_delete_path64(sne);
+
+        let rect_ok = clipper_rect64(alloc(clipper_rect64_size()), 0, 0, 100, 100);
+        let rc64 = clipper_paths64_rect_clip(alloc(clipper_paths64_size()), rect_ok, ex_ps);
+        assert_eq!(clipper_paths64_length(rc64), 0);
+        clipper_delete_paths64(rc64);
+        clipper_delete_rect64(rect_ok);
+
+        let inf64 = clipper_paths64_inflate(
+            alloc(clipper_paths64_size()),
+            ex_ps,
+            10.0,
+            ClipperJoinType_ROUND_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+        );
+        assert_eq!(clipper_paths64_length(inf64), 0);
+        clipper_delete_paths64(inf64);
+
+        let pt64 = clipper_polytree64(alloc(clipper_polytree64_size()), ptr::null_mut());
+        let _ = clipper_polytree64_add_child(pt64, ex_p);
+        assert!(clipper_polytree64_area(pt64).is_finite());
+        assert_eq!(clipper_polytree64_fully_contains_children(pt64), 0);
+        clipper_delete_polytree64(pt64);
+
+        clipper_delete_paths64(ex_ps);
+        clipper_delete_path64(ex_p);
+
+        // 5. PolyTreeD invalid inv_scale guard.
+        let ptd = clipper_polytreed(alloc(clipper_polytreed_size()), ptr::null_mut());
+        clipper_polytreed_set_inv_scale(ptd, 0.5);
+        clipper_polytreed_set_inv_scale(ptd, 0.0);
+        clipper_polytreed_set_inv_scale(ptd, f64::NAN);
+        clipper_polytreed_set_inv_scale(ptd, f64::INFINITY);
+        assert_eq!(clipper_polytreed_inv_scale(ptd), 0.5);
+        clipper_delete_polytreed(ptd);
+
+        clipper_delete_path64(sq_p);
+    }
+}
+
+#[test]
+fn test_clipperd_offset_minkowski_and_ellipse_ub_guards() {
+    const MAX_COORD: i64 = i64::MAX >> 2;
+    unsafe {
+        // 1. ClipperD add_* must reject finite doubles whose scaled values exceed MAX_COORD.
+        let cd = clipper_clipperd(alloc(clipper_clipperd_size()), 8);
+        for huge in [1e30, 2e11] {
+            let mut pts = [
+                ClipperPointD { x: 0.0, y: 0.0 },
+                ClipperPointD { x: huge, y: 0.0 },
+                ClipperPointD { x: huge, y: huge },
+            ];
+            let pd = make_pathd(&mut pts);
+            let psd = clipper_pathsd_of_paths(alloc(clipper_pathsd_size()), [pd].as_mut_ptr(), 1);
+            clipper_clipperd_add_subject(cd, psd);
+            clipper_clipperd_add_open_subject(cd, psd);
+            clipper_clipperd_add_clip(cd, psd);
+            clipper_delete_pathsd(psd);
+            clipper_delete_pathd(pd);
+        }
+        let closed = clipper_pathsd(alloc(clipper_pathsd_size()));
+        let open = clipper_pathsd(alloc(clipper_pathsd_size()));
+        assert_eq!(
+            clipper_clipperd_execute(
+                cd,
                 ClipperClipType_UNION,
                 ClipperFillRule_NON_ZERO,
                 closed,
@@ -2054,12 +2703,230 @@ fn test_do_horizontal_topx_extrapolation_no_overflow() {
             ),
             1
         );
-        clipper_delete_paths64(open);
-        clipper_delete_paths64(closed);
-        clipper_delete_clipper64(c64);
-        clipper_delete_paths64(clip);
-        clipper_delete_path64(clip_p);
-        clipper_delete_paths64(subj);
-        clipper_delete_path64(subj_p);
+        assert_eq!(clipper_pathsd_length(closed), 0);
+        assert_eq!(clipper_pathsd_length(open), 0);
+        clipper_delete_pathsd(open);
+        clipper_delete_pathsd(closed);
+        clipper_delete_clipperd(cd);
+
+        // 2. Stateful ClipperOffset must guard combined reach and single-point INT_MAX overflow.
+        let off = clipper_clipperoffset(alloc(clipper_clipperoffset_size()), 2.0, 0.0, 0, 0);
+        let mut edge_pts = [
+            ClipperPoint64 {
+                x: MAX_COORD,
+                y: MAX_COORD - 10,
+            },
+            ClipperPoint64 {
+                x: MAX_COORD - 10,
+                y: MAX_COORD - 10,
+            },
+            ClipperPoint64 {
+                x: MAX_COORD - 10,
+                y: MAX_COORD,
+            },
+        ];
+        let edge_p = make_path64(&mut edge_pts);
+        clipper_clipperoffset_add_path64(
+            off,
+            edge_p,
+            ClipperJoinType_SQUARE_JOIN,
+            ClipperEndType_POLYGON_END,
+        );
+        let reach_res =
+            clipper_clipperoffset_execute(alloc(clipper_paths64_size()), off, MAX_COORD as f64);
+        assert_eq!(clipper_paths64_length(reach_res), 0);
+        clipper_delete_paths64(reach_res);
+        clipper_delete_path64(edge_p);
+
+        clipper_clipperoffset_clear(off);
+        let mut single_pts = [ClipperPoint64 { x: 0, y: 0 }];
+        let single_p = make_path64(&mut single_pts);
+        clipper_clipperoffset_add_path64(
+            off,
+            single_p,
+            ClipperJoinType_SQUARE_JOIN,
+            ClipperEndType_POLYGON_END,
+        );
+        let single_res = clipper_clipperoffset_execute(alloc(clipper_paths64_size()), off, 3e9);
+        assert_eq!(clipper_paths64_length(single_res), 1);
+        clipper_delete_paths64(single_res);
+        clipper_delete_path64(single_p);
+        clipper_delete_clipperoffset(off);
+
+        // 2b. Single-point ROUND_JOIN with arc_tolerance >= delta must not fall back to
+        // Ellipse(..., 2) -> PI * sqrt(delta) OOM.
+        let off_round = clipper_clipperoffset(alloc(clipper_clipperoffset_size()), 2.0, 1e15, 0, 0);
+        let single_p2 = make_path64(&mut single_pts);
+        clipper_clipperoffset_add_path64(
+            off_round,
+            single_p2,
+            ClipperJoinType_ROUND_JOIN,
+            ClipperEndType_POLYGON_END,
+        );
+        let round_res =
+            clipper_clipperoffset_execute(alloc(clipper_paths64_size()), off_round, 1e15);
+        assert_eq!(clipper_paths64_length(round_res), 0);
+        clipper_delete_paths64(round_res);
+        clipper_delete_path64(single_p2);
+        clipper_delete_clipperoffset(off_round);
+
+        // 3. Single-point and rounded-collapsed PathsD inflate with |scaled_delta| >= INT_MAX
+        // must succeed cleanly without int overflow UB.
+        let mut single_d = [ClipperPointD { x: 0.0, y: 0.0 }];
+        let sp_d = make_pathd(&mut single_d);
+        let sps_d = clipper_pathsd_of_paths(alloc(clipper_pathsd_size()), [sp_d].as_mut_ptr(), 1);
+        let inf_d = clipper_pathsd_inflate(
+            alloc(clipper_pathsd_size()),
+            sps_d,
+            1e9,
+            ClipperJoinType_SQUARE_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            2,
+        );
+        assert_eq!(clipper_pathsd_length(inf_d), 1);
+        clipper_delete_pathsd(inf_d);
+        clipper_delete_pathsd(sps_d);
+        clipper_delete_pathd(sp_d);
+
+        let mut collapse_d = [
+            ClipperPointD { x: 0.0, y: 0.0 },
+            ClipperPointD { x: 0.001, y: 0.0 },
+        ];
+        let cp_d = make_pathd(&mut collapse_d);
+        let cps_d = clipper_pathsd_of_paths(alloc(clipper_pathsd_size()), [cp_d].as_mut_ptr(), 1);
+        let inf_c = clipper_pathsd_inflate(
+            alloc(clipper_pathsd_size()),
+            cps_d,
+            1e10,
+            ClipperJoinType_SQUARE_JOIN,
+            ClipperEndType_POLYGON_END,
+            2.0,
+            2,
+        );
+        assert_eq!(clipper_pathsd_length(inf_c), 1);
+        clipper_delete_pathsd(inf_c);
+        clipper_delete_pathsd(cps_d);
+        clipper_delete_pathd(cp_d);
+
+        // 4. PathsD Minkowski must validate against ClipperD's power-of-2 scale (128 at prec=2).
+        let near = 0.85 * (MAX_COORD as f64) / 100.0;
+        let mut mpat_pts = [
+            ClipperPointD { x: 0.0, y: 0.0 },
+            ClipperPointD { x: 10.0, y: 0.0 },
+            ClipperPointD { x: 10.0, y: 10.0 },
+        ];
+        let mut mpath_pts = [
+            ClipperPointD { x: near, y: 0.0 },
+            ClipperPointD {
+                x: near + 10.0,
+                y: 0.0,
+            },
+            ClipperPointD {
+                x: near + 10.0,
+                y: 10.0,
+            },
+        ];
+        let mpat = make_pathd(&mut mpat_pts);
+        let mpath = make_pathd(&mut mpath_pts);
+        let mps = clipper_pathsd_of_paths(alloc(clipper_pathsd_size()), [mpath].as_mut_ptr(), 1);
+        let mres = clipper_pathsd_minkowski_sum(
+            alloc(clipper_pathsd_size()),
+            mpat,
+            mps,
+            1,
+            2,
+            ClipperFillRule_NON_ZERO,
+        );
+        assert_eq!(clipper_pathsd_length(mres), 0);
+        clipper_delete_pathsd(mres);
+        clipper_delete_pathsd(mps);
+        clipper_delete_pathd(mpath);
+        clipper_delete_pathd(mpat);
+
+        // 4b. Non-finite pattern paired with an empty path must return empty without NaN UB.
+        let mut nan_pat_pts = [ClipperPointD {
+            x: f64::NAN,
+            y: 0.0,
+        }];
+        let nan_pat = make_pathd(&mut nan_pat_pts);
+        let empty_p = clipper_pathd(alloc(clipper_pathd_size()));
+        let empty_ps =
+            clipper_pathsd_of_paths(alloc(clipper_pathsd_size()), [empty_p].as_mut_ptr(), 1);
+        let m_empty_single =
+            clipper_pathd_minkowski_sum(alloc(clipper_pathsd_size()), nan_pat, empty_p, 1, 2);
+        assert_eq!(clipper_pathsd_length(m_empty_single), 0);
+        clipper_delete_pathsd(m_empty_single);
+        let m_empty_multi = clipper_pathsd_minkowski_sum(
+            alloc(clipper_pathsd_size()),
+            nan_pat,
+            empty_ps,
+            1,
+            2,
+            ClipperFillRule_NON_ZERO,
+        );
+        assert_eq!(clipper_pathsd_length(m_empty_multi), 0);
+        clipper_delete_pathsd(m_empty_multi);
+        clipper_delete_pathsd(empty_ps);
+        clipper_delete_pathd(empty_p);
+        clipper_delete_pathd(nan_pat);
+
+        // 5. Ellipse auto_steps and explicit steps must cap at kMaxRoundSteps to avoid OOM.
+        let e64 = clipper_path64_ellipse(
+            alloc(clipper_path64_size()),
+            ClipperPoint64 { x: 0, y: 0 },
+            1e18,
+            1e18,
+            0,
+        );
+        assert_eq!(clipper_path64_length(e64), 0);
+        clipper_delete_path64(e64);
+
+        let ed = clipper_pathd_ellipse(
+            alloc(clipper_pathd_size()),
+            ClipperPointD { x: 0.0, y: 0.0 },
+            1e18,
+            1e18,
+            0,
+        );
+        assert_eq!(clipper_pathd_length(ed), 0);
+        clipper_delete_pathd(ed);
+
+        // Tiny-radius ellipse with steps <= 2 must return empty instead of dividing by zero.
+        let e64_tiny = clipper_path64_ellipse(
+            alloc(clipper_path64_size()),
+            ClipperPoint64 { x: 0, y: 0 },
+            0.05,
+            0.05,
+            0,
+        );
+        assert_eq!(clipper_path64_length(e64_tiny), 0);
+        clipper_delete_path64(e64_tiny);
+
+        let ed_tiny = clipper_pathd_ellipse(
+            alloc(clipper_pathd_size()),
+            ClipperPointD { x: 0.0, y: 0.0 },
+            0.05,
+            0.05,
+            0,
+        );
+        assert_eq!(clipper_pathd_length(ed_tiny), 0);
+        clipper_delete_pathd(ed_tiny);
+
+        // 6. clipper_point_in_pathd must guard non-finite and out-of-range path vertices
+        // to avoid float-cast-overflow UB in CrossProductSign<double>.
+        for bad in [f64::NAN, 1e40] {
+            let mut bad_pts = [
+                ClipperPointD { x: 0.0, y: 0.0 },
+                ClipperPointD { x: bad, y: 0.0 },
+                ClipperPointD { x: 0.0, y: 10.0 },
+            ];
+            let bad_pd = make_pathd(&mut bad_pts);
+            assert_eq!(
+                clipper_point_in_pathd(bad_pd, ClipperPointD { x: 1.0, y: 1.0 }),
+                ClipperPointInPolygonResult_IS_OUTSIDE
+            );
+            clipper_delete_pathd(bad_pd);
+        }
     }
 }

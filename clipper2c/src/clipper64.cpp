@@ -1,6 +1,7 @@
 #include <clipper2/clipper.h>
 
 #include "conv.h"
+#include "guards.h"
 #include "types.h"
 #include <clipper2c.h>
 #include <stdint.h>
@@ -14,7 +15,7 @@ extern "C" {
 // Constructors
 
 ClipperClipper64 *clipper_clipper64(void *mem) {
-  return to_c(new (mem) Clipper64());
+  return emplace_c<Clipper64>(mem);
 }
 
 // Setters / Getters
@@ -41,15 +42,24 @@ void clipper_clipper64_clear(ClipperClipper64 *c) { from_c(c)->Clear(); }
 
 void clipper_clipper64_add_subject(ClipperClipper64 *c,
                                    ClipperPaths64 *subjects) {
+  if (!clipper2c_guards::paths64_in_range(*from_c(subjects))) {
+    return;
+  }
   from_c(c)->AddSubject(*from_c(subjects));
 }
 
 void clipper_clipper64_add_open_subject(ClipperClipper64 *c,
                                         ClipperPaths64 *open_subjects) {
+  if (!clipper2c_guards::paths64_in_range(*from_c(open_subjects))) {
+    return;
+  }
   from_c(c)->AddOpenSubject(*from_c(open_subjects));
 }
 
 void clipper_clipper64_add_clip(ClipperClipper64 *c, ClipperPaths64 *clips) {
+  if (!clipper2c_guards::paths64_in_range(*from_c(clips))) {
+    return;
+  }
   from_c(c)->AddClip(*from_c(clips));
 }
 

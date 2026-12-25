@@ -2,6 +2,30 @@
 #include "types.h"
 #include <../vendor/Clipper2/CPP/Utils/clipper.svg.h>
 #include <clipper2/clipper.h>
+#include <cstdint>
+#include <new>
+#include <utility>
+
+struct ClipperDHandle
+{
+  Clipper2Lib::ClipperD inner;
+  double scale;
+
+  ClipperDHandle(int precision, double s) : inner(precision), scale(s) {}
+};
+
+struct ClipperOffsetHandle
+{
+  Clipper2Lib::ClipperOffset inner;
+  int64_t max_abs_coord = 0;
+  double worst_reach_mult = 1.0;
+  bool has_round = false;
+
+  ClipperOffsetHandle(double miter_limit, double arc_tolerance,
+                      int preserve_collinear, int reverse_solution)
+      : inner(miter_limit, arc_tolerance, preserve_collinear,
+              reverse_solution) {}
+};
 
 inline ClipperPoint64 to_c(Clipper2Lib::Point64 p) { return {p.x, p.y}; }
 
@@ -52,12 +76,12 @@ inline ClipperClipper64 *to_c(Clipper2Lib::Clipper64 *p)
   return reinterpret_cast<ClipperClipper64 *>(p);
 }
 
-inline ClipperClipperD *to_c(Clipper2Lib::ClipperD *p)
+inline ClipperClipperD *to_c(ClipperDHandle *p)
 {
   return reinterpret_cast<ClipperClipperD *>(p);
 }
 
-inline ClipperClipperOffset *to_c(Clipper2Lib::ClipperOffset *p)
+inline ClipperClipperOffset *to_c(ClipperOffsetHandle *p)
 {
   return reinterpret_cast<ClipperClipperOffset *>(p);
 }
@@ -230,14 +254,14 @@ inline Clipper2Lib::Clipper64 *from_c(ClipperClipper64 *p)
   return reinterpret_cast<Clipper2Lib::Clipper64 *>(p);
 }
 
-inline Clipper2Lib::ClipperD *from_c(ClipperClipperD *p)
+inline ClipperDHandle *from_c(ClipperClipperD *p)
 {
-  return reinterpret_cast<Clipper2Lib::ClipperD *>(p);
+  return reinterpret_cast<ClipperDHandle *>(p);
 }
 
-inline Clipper2Lib::ClipperOffset *from_c(ClipperClipperOffset *p)
+inline ClipperOffsetHandle *from_c(ClipperClipperOffset *p)
 {
-  return reinterpret_cast<Clipper2Lib::ClipperOffset *>(p);
+  return reinterpret_cast<ClipperOffsetHandle *>(p);
 }
 
 inline Clipper2Lib::SvgWriter *from_c(ClipperSvgWriter *p)
@@ -352,4 +376,19 @@ inline Clipper2Lib::PointInPolygonResult from_c(ClipperPointInPolygonResult resu
     break;
   };
   return res;
+}
+
+template <typename T, typename... Args>
+inline auto emplace_c(void *mem, Args &&...args)
+    -> decltype(to_c(static_cast<T *>(nullptr)))
+{
+  return mem != nullptr ? to_c(new (mem) T(std::forward<Args>(args)...))
+                        : nullptr;
+}
+
+template <typename T, typename Fn>
+inline auto emplace_c_with(void *mem, Fn &&fn)
+    -> decltype(to_c(static_cast<T *>(nullptr)))
+{
+  return mem != nullptr ? to_c(new (mem) T(fn())) : nullptr;
 }

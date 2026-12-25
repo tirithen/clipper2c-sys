@@ -3,7 +3,9 @@
 
 #include "clipper2/clipper.engine.h"
 #include "conv.h"
+#include "guards.h"
 #include "types.h"
+#include <cmath>
 #include <stdint.h>
 
 using namespace Clipper2Lib;
@@ -15,11 +17,11 @@ extern "C" {
 // Constructors
 
 ClipperPolyTree64 *clipper_polytree64(void *mem, ClipperPolyTree64 *parent) {
-  return to_c(new (mem) PolyTree64(from_c(parent)));
+  return emplace_c<PolyTree64>(mem, from_c(parent));
 }
 
 ClipperPolyTreeD *clipper_polytreed(void *mem, ClipperPolyTreeD *parent) {
-  return to_c(new (mem) PolyTreeD(from_c(parent)));
+  return emplace_c<PolyTreeD>(mem, from_c(parent));
 }
 
 // PolyTree64 methods
@@ -30,6 +32,9 @@ const ClipperPolyTree64 *clipper_polytree64_parent(ClipperPolyTree64 *pt) {
 
 const ClipperPolyTree64 *clipper_polytree64_get_child(ClipperPolyTree64 *pt,
                                                       size_t idx) {
+  if (pt == nullptr || idx >= from_c(pt)->Count()) {
+    return nullptr;
+  }
   return reinterpret_cast<const ClipperPolyTree64 *>(from_c(pt)->Child(idx));
 }
 
@@ -53,19 +58,22 @@ int clipper_polytree64_is_hole(ClipperPolyTree64 *pt) {
 }
 
 ClipperPath64 *clipper_polytree64_polygon(void *mem, ClipperPolyTree64 *pt) {
-  const auto &p = from_c(pt)->Polygon();
-  return to_c(new (mem) Path64(p));
+  return emplace_c_with<Path64>(mem, [&] { return from_c(pt)->Polygon(); });
 }
 
 double clipper_polytree64_area(ClipperPolyTree64 *pt) {
-  return from_c(pt)->Area();
+  return clipper2c_guards::area_polytree64_safe(*from_c(pt));
 }
 
 ClipperPaths64 *clipper_polytree64_to_paths(void *mem, ClipperPolyTree64 *pt) {
-  return to_c(new (mem) Paths64(PolyTreeToPaths64(*from_c(pt))));
+  return emplace_c_with<Paths64>(
+      mem, [&] { return PolyTreeToPaths64(*from_c(pt)); });
 }
 
 int clipper_polytree64_fully_contains_children(ClipperPolyTree64 *pt) {
+  if (!clipper2c_guards::polytree64_in_half_i64(*from_c(pt))) {
+    return 0;
+  }
   return CheckPolytreeFullyContainsChildren(*from_c(pt));
 }
 
@@ -77,11 +85,17 @@ const ClipperPolyTreeD *clipper_polytreed_parent(ClipperPolyTreeD *pt) {
 
 const ClipperPolyTreeD *clipper_polytreed_get_child(ClipperPolyTreeD *pt,
                                                     size_t idx) {
+  if (pt == nullptr || idx >= from_c(pt)->Count()) {
+    return nullptr;
+  }
   return reinterpret_cast<const ClipperPolyTreeD *>(from_c(pt)->Child(idx));
 }
 
 void clipper_polytreed_set_inv_scale(ClipperPolyTreeD *pt, double value) {
-  return from_c(pt)->SetScale(value);
+  if (!std::isfinite(value) || value == 0.0) {
+    return;
+  }
+  from_c(pt)->SetScale(value);
 }
 
 double clipper_polytreed_inv_scale(ClipperPolyTreeD *pt) {
@@ -108,8 +122,7 @@ int clipper_polytreed_is_hole(ClipperPolyTreeD *pt) {
 }
 
 ClipperPathD *clipper_polytreed_polygon(void *mem, ClipperPolyTreeD *pt) {
-  const auto &p = from_c(pt)->Polygon();
-  return to_c(new (mem) PathD(p));
+  return emplace_c_with<PathD>(mem, [&] { return from_c(pt)->Polygon(); });
 }
 
 double clipper_polytreed_area(ClipperPolyTreeD *pt) {
@@ -117,7 +130,8 @@ double clipper_polytreed_area(ClipperPolyTreeD *pt) {
 }
 
 ClipperPathsD *clipper_polytreed_to_paths(void *mem, ClipperPolyTreeD *pt) {
-  return to_c(new (mem) PathsD(PolyTreeToPathsD(*from_c(pt))));
+  return emplace_c_with<PathsD>(mem,
+                                [&] { return PolyTreeToPathsD(*from_c(pt)); });
 }
 
 #ifdef __cplusplus

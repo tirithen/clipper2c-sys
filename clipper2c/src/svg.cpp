@@ -14,7 +14,7 @@ extern "C" {
 // SvgWriter
 
 ClipperSvgWriter *clipper_svgwriter(void *mem, int precision) {
-  return to_c(new (mem) SvgWriter(precision));
+  return emplace_c<SvgWriter>(mem, precision);
 }
 
 ClipperFillRule clipper_svgwriter_fill_rule(ClipperSvgWriter *w) {
@@ -25,13 +25,17 @@ void clipper_svgwriter_set_coords_style(ClipperSvgWriter *w,
                                         const char *font_name,
                                         uint32_t font_color,
                                         uint32_t font_size) {
-  return from_c(w)->SetCoordsStyle(std::string(font_name), font_color,
-                                   font_size);
+  return from_c(w)->SetCoordsStyle(
+      font_name != nullptr ? std::string(font_name) : std::string(), font_color,
+      font_size);
 }
 
 void clipper_svgwriter_add_text(ClipperSvgWriter *w, const char *text,
                                 uint32_t font_color, uint32_t font_size, int x,
                                 int y) {
+  if (text == nullptr) {
+    return;
+  }
   return from_c(w)->AddText(std::string(text), font_color, font_size, x, y);
 }
 
@@ -69,6 +73,9 @@ void clipper_svgwriter_add_pathsd(ClipperSvgWriter *w, ClipperPathsD *paths,
 
 int clipper_svgwriter_save_to_file(ClipperSvgWriter *w, const char *filename,
                                    int max_width, int max_height, int margin) {
+  if (filename == nullptr) {
+    return 0;
+  }
   return from_c(w)->SaveToFile(std::string(filename), max_width, max_height,
                                margin);
 }
@@ -78,11 +85,14 @@ void clipper_svgwriter_clear(ClipperSvgWriter *w) { from_c(w)->Clear(); }
 // SvgReader
 
 ClipperSvgReader *clipper_svgreader(void *mem) {
-  return to_c(new (mem) SvgReader(std::string()));
+  return emplace_c<SvgReader>(mem, std::string());
 }
 
 void clipper_svgreader_load_from_file(ClipperSvgReader *r,
                                       const char *filename) {
+  if (filename == nullptr) {
+    return;
+  }
   *from_c(r) = SvgReader(std::string(filename));
 }
 
@@ -91,7 +101,7 @@ void clipper_svgreader_clear(ClipperSvgReader *r) {
 }
 
 ClipperPathsD *clipper_svgreader_get_pathsd(void *mem, ClipperSvgReader *r) {
-  return to_c(new (mem) PathsD(from_c(r)->paths));
+  return emplace_c_with<PathsD>(mem, [&] { return from_c(r)->paths; });
 }
 
 #ifdef __cplusplus
