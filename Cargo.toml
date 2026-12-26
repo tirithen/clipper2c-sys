@@ -11,6 +11,22 @@ documentation = "https://docs.rs/clipper2c-sys/"
 description = "Rust FFI bindings to Clipper2 — 2D polygon boolean clipping (intersection, union, difference, XOR), offsetting (inflate/deflate), area, and point-in-polygon."
 keywords = ["polygon", "clipping", "offset", "clipper", "clipper2"]
 categories = ["algorithms", "external-ffi-bindings", "graphics", "science::geo"]
+include = [
+    "/src/**",
+    "/generated/**",
+    "/benches/**",
+    "/build.rs",
+    "/clipper2c/include/**",
+    "/clipper2c/src/**",
+    "/clipper2c/LICENSE",
+    "/clipper2c/vendor/Clipper2/LICENSE",
+    "/clipper2c/vendor/Clipper2/CPP/Clipper2Lib/**",
+    "/clipper2c/vendor/Clipper2/CPP/Utils/**",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE.md",
+    "/LICENSE-MIT.md",
+]
 
 [features]
 generate-bindings = ["bindgen"]
@@ -22,11 +38,16 @@ serde = { version = "1.0", features = ["derive"], optional = true }
 
 [dev-dependencies]
 libc = "0.2"
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
 
 [build-dependencies]
 bindgen = { version = "0.73.2", optional = true }
 cc = "1.16.0"
+
+[package.metadata.docs.rs]
+features = ["serde"]
 
 [[bench]]
 name = "ffi_bench"

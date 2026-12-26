@@ -1,0 +1,53 @@
+name: "Safety"
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  valgrind:
+    name: valgrind memcheck (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind jq
+      - name: Build tests
+        run: |
+          cargo test --lib --tests --features serde --no-run --message-format=json 2>/dev/null \
+            | jq -r 'select(.profile.test == true and .executable != null) | .executable' > /tmp/test_binaries
+          test -s /tmp/test_binaries
+      - name: Run valgrind
+        run: |
+          while IFS= read -r bin; do
+            echo "Running valgrind on $bin"
+            valgrind --leak-check=full --error-exitcode=1 --suppressions=rust_test.supp "$bin" --test-threads=1
+          done < /tmp/test_binaries
+
+  sanitizers:
+    name: ASan + UBSan + LSan (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Run tests under ASan, UBSan, and LSan
+        env:
+          CC: clang
+          CXX: clang++
+          CFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer
+          CXXFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: cargo test --target x86_64-unknown-linux-gnu --lib --tests --features serde -- --test-threads=1

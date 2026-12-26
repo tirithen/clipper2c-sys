@@ -1,0 +1,51 @@
+name: "Fuzz"
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  fuzz_c_abi:
+    name: cargo-fuzz c_abi (ASan + UBSan + LSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Install clang and libFuzzer runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+          if ! test -f "$(clang++ --print-file-name=libclang_rt.fuzzer-x86_64.a)"; then
+            sudo apt-get install -y "libclang-rt-$(clang++ -dumpversion | cut -d. -f1)-dev" || true
+          fi
+      - name: Run c_abi fuzz target
+        env:
+          CC: clang
+          CXX: clang++
+          CFLAGS: -fsanitize=address,undefined,fuzzer-no-link -fno-omit-frame-pointer
+          CXXFLAGS: -fsanitize=address,undefined,fuzzer-no-link -fno-omit-frame-pointer
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          FUZZER_LIB="$(clang++ --print-file-name=libclang_rt.fuzzer-x86_64.a)"
+          if [ ! -f "$FUZZER_LIB" ]; then
+            FUZZER_LIB="$(clang++ --print-file-name=libclang_rt.fuzzer.a)"
+          fi
+          if [ ! -f "$FUZZER_LIB" ]; then
+            FUZZER_LIB="$(find /usr/lib -name 'libclang_rt.fuzzer-x86_64.a' 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          test -f "$FUZZER_LIB"
+          CUSTOM_LIBFUZZER_PATH="$FUZZER_LIB" cargo +nightly fuzz run c_abi -- -max_total_time=120 -rss_limit_mb=2048

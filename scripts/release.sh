@@ -16,9 +16,10 @@ case "${1:-}" in
     *) echo "release.sh: unknown arg '$1' (use --execute to release)" >&2; exit 2 ;;
 esac
 
-cargo deny check
-cargo semver-checks check-release
+cargo deny --locked check
+cargo semver-checks check-release --features serde
 cargo test
+cargo test --features serde
 scripts/wasm-check.sh
 
 next=$(git cliff --bumped-version 2>/dev/null)

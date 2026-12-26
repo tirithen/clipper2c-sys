@@ -1,111 +1,99 @@
 name: "Test Suite"
+permissions:
+  contents: read
+
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-  # Check formatting with rustfmt
-  formatting:
-    name: cargo fmt
+  # Stage 1: Fast Linux checks, SemVer, tests, and MSRV
+  lint:
+    name: fmt, clippy & doc (ubuntu)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Ensure rustfmt is installed and setup problem matcher
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
-      - name: Rustfmt Check
-        uses: actions-rust-lang/rustfmt@v1
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features serde -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features serde
 
-  test_all_ubuntu:
-    name: cargo test all features (ubuntu)
-    needs: formatting
+  semver:
+    name: semver checks (ubuntu)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - run: cargo test --all-features
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - run: cargo semver-checks check-release --default-features
+      - run: cargo semver-checks check-release --features serde
 
-  valgrind_ubuntu:
-    name: valgrind memcheck (ubuntu)
-    needs:
-      - test_all_ubuntu
-      - test_ubuntu
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Install valgrind
-        run: sudo apt-get update && sudo apt-get install -y valgrind
-      - name: Build tests
-        run: cargo test --no-run --message-format=json 2>/dev/null | jq -r 'select(.executable != null) | .executable' | head -1 > /tmp/test_binary
-      - name: Run valgrind
-        run: valgrind --leak-check=full --error-exitcode=1 --suppressions=rust_test.supp $(cat /tmp/test_binary) --test-threads=1
-
-  test_ubuntu:
+  test_linux:
     name: cargo test (ubuntu)
-    needs: formatting
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
+      - run: cargo test --features serde
 
-  test_all_macos14_arm64:
-    name: cargo test all features (macos 14 arm64)
-    needs:
-      - test_all_ubuntu
-      - test_ubuntu
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - run: cargo test --all-features
-
-  test_all_windows:
-    name: cargo test all features (windows)
-    needs:
-      - test_all_ubuntu
-      - test_ubuntu
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - run: cargo test --all-features
-
-  test_macos14_arm64:
-    name: cargo test (macos 14 arm64)
-    needs:
-      - test_all_ubuntu
-      - test_ubuntu
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - run: cargo test
-
-  test_windows:
-    name: cargo test (windows)
-    needs:
-      - test_all_ubuntu
-      - test_ubuntu
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - run: cargo test
-
-  wasm_build_ubuntu:
-    name: cargo build wasm32-unknown-unknown (ubuntu)
-    needs: formatting
+  msrv:
+    name: MSRV 1.85 (ubuntu)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - name: Generate MSRV-aware lockfile
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+        run: cargo +stable generate-lockfile
+      - run: cargo +1.85.0 check --lib --locked
+      - run: cargo +1.85.0 check --lib --locked --features serde
+
+  # Stage 2: WASM build and wasm32-wasip1 test execution
+  wasm:
+    name: wasm32 build & wasip1 tests (ubuntu)
+    needs: test_linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          target: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/cache@v4
         with:
           path: .tmp
           key: wasi-sdk-${{ runner.os }}-${{ runner.arch }}-24
       - run: scripts/wasm-check.sh
+
+  # Stage 3: Cross-platform C++ verification (PRs, main, and tags)
+  cross_platform:
+    name: cargo test (${{ matrix.os }})
+    needs: [lint, test_linux, msrv, wasm]
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+      - run: cargo test --features serde

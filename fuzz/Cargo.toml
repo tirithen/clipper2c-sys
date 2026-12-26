@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "clipper2c-sys-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+clipper2c-sys = { path = "..", features = ["serde"] }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "c_abi"
+path = "fuzz_targets/c_abi.rs"
+test = false
+doc = false
+bench = false
