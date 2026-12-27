@@ -123,6 +123,9 @@
 #[cfg(test)]
 mod test;
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod wasm_shims;
+
 #[cfg(all(not(feature = "update-bindings"), feature = "generate-bindings"))]
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 

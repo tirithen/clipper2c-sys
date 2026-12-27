@@ -30,17 +30,14 @@ fi
 
 rustup target add wasm32-unknown-unknown wasm32-wasip1 >/dev/null 2>&1 || true
 
+# Verify standalone wasm32-unknown-unknown build using only WASI_SDK_PATH.
+env -u CC -u CXX -u AR -u CFLAGS_wasm32_unknown_unknown -u CXXFLAGS_wasm32_unknown_unknown \
+  WASI_SDK_PATH="$PWD/$WASI_SDK_DIR" \
+  cargo build --target wasm32-unknown-unknown
+
 export CC="$PWD/$WASI_SDK_DIR/bin/clang"
 export CXX="$PWD/$WASI_SDK_DIR/bin/clang++"
 export AR="$PWD/$WASI_SDK_DIR/bin/llvm-ar"
-
-# WASI SDK ships libc++ only under wasm32-wasip1 sysroot paths. Override
-# clang's target so it finds those headers; the generated .o files are
-# still link-compatible with the wasm32-unknown-unknown rustc output.
-export CFLAGS_wasm32_unknown_unknown="--target=wasm32-wasip1"
-export CXXFLAGS_wasm32_unknown_unknown="--target=wasm32-wasip1"
-
-cargo build --target wasm32-unknown-unknown
 
 if command -v node >/dev/null 2>&1; then
   WASI_SYSROOT="$PWD/$WASI_SDK_DIR/share/wasi-sysroot"

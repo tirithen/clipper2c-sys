@@ -19,7 +19,13 @@ been substantially rewritten — most notably for zero-copy. See
 stateless slice API, opaque-handle memory model, `_64` vs `_D`
 tradeoffs, and Cargo features (`serde`, `generate-bindings`).
 
-Requires a C++17 compiler and Rust 1.85+. Upstream Clipper2 version is
+Requires a C++17 compiler and Rust 1.85+. For browser WebAssembly
+(`wasm32-unknown-unknown`), install [WASI SDK](https://github.com/WebAssembly/wasi-sdk)
+and run `WASI_SDK_PATH=/path/to/wasi-sdk cargo build --target wasm32-unknown-unknown --release`
+— the crate supplies weak C++/math shims so the output `.wasm` is
+self-contained with no `wasi_snapshot_preview1` imports.
+
+Upstream Clipper2 version is
 recorded in
 [`clipper.version.h`](https://github.com/tirithen/clipper2c-sys/blob/main/clipper2c/vendor/Clipper2/CPP/Clipper2Lib/include/clipper2/clipper.version.h).
 See

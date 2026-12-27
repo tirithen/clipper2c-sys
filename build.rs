@@ -24,14 +24,63 @@ fn emit_rerun_for_dir(dir: &Path) {
     }
 }
 
+fn find_wasi_sdk() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(p) = env::var_os("WASI_SDK_PATH") {
+        candidates.push(PathBuf::from(p));
+    }
+    for dir in [
+        "/opt/wasi-sdk",
+        "/opt/homebrew/opt/wasi-sdk",
+        "/usr/local/opt/wasi-sdk",
+    ] {
+        candidates.push(PathBuf::from(dir));
+    }
+    for sdk in candidates {
+        let has_cxx = sdk.join("bin/clang++").is_file() || sdk.join("bin/clang++.exe").is_file();
+        let has_sysroot = sdk.join("share/wasi-sysroot").is_dir();
+        if has_cxx && has_sysroot {
+            return Some(sdk);
+        }
+    }
+    None
+}
+
+fn sdk_root_from_compiler(compiler: &std::ffi::OsStr) -> Option<PathBuf> {
+    let path = PathBuf::from(compiler);
+    let bin_dir = path.parent()?;
+    let sdk_root = bin_dir.parent()?;
+    if sdk_root.join("share/wasi-sysroot").is_dir() {
+        Some(sdk_root.to_path_buf())
+    } else {
+        None
+    }
+}
+
 fn main() {
     emit_rerun_for_dir(Path::new("clipper2c"));
+    println!("cargo:rerun-if-env-changed=WASI_SDK_PATH");
     if cfg!(feature = "update-bindings") {
         println!("cargo:rerun-if-changed=generated");
     }
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_msvc = target_env == "msvc";
+    let is_wasm32_unknown = target_arch == "wasm32" && target_os == "unknown";
+
+    let explicit_cxx = env::var_os("CXX_wasm32_unknown_unknown").or_else(|| env::var_os("CXX"));
+    let has_explicit_cxxflags = env::var_os("CXXFLAGS_wasm32_unknown_unknown").is_some();
+    let detected_wasi_sdk = if is_wasm32_unknown {
+        if let Some(ref cxx) = explicit_cxx {
+            sdk_root_from_compiler(cxx)
+        } else {
+            find_wasi_sdk()
+        }
+    } else {
+        None
+    };
 
     let configure_common = |build: &mut cc::Build| {
         build
@@ -42,6 +91,40 @@ fn main() {
             .include("clipper2c/vendor/Clipper2/CPP/Utils/")
             .include("clipper2c/include")
             .include("clipper2c/src");
+        if is_wasm32_unknown {
+            // Runtime symbols are supplied by `wasm_shims.cpp` + `src/wasm_shims.rs`.
+            build.cpp_link_stdlib(None);
+            if explicit_cxx.is_none() {
+                if let Some(ref sdk) = detected_wasi_sdk {
+                    let clangxx = if sdk.join("bin/clang++.exe").is_file() {
+                        sdk.join("bin/clang++.exe")
+                    } else {
+                        sdk.join("bin/clang++")
+                    };
+                    let ar = if sdk.join("bin/llvm-ar.exe").is_file() {
+                        sdk.join("bin/llvm-ar.exe")
+                    } else {
+                        sdk.join("bin/llvm-ar")
+                    };
+                    build.compiler(clangxx);
+                    if env::var_os("AR_wasm32_unknown_unknown").is_none()
+                        && env::var_os("AR").is_none()
+                    {
+                        build.archiver(ar);
+                    }
+                }
+            }
+            if !has_explicit_cxxflags {
+                if let Some(ref sdk) = detected_wasi_sdk {
+                    // WASI SDK ships libc++ under the wasm32-wasip1 sysroot path;
+                    // the emitted objects link cleanly with wasm32-unknown-unknown.
+                    let sysroot = sdk.join("share/wasi-sysroot");
+                    build
+                        .flag("--target=wasm32-wasip1")
+                        .flag(format!("--sysroot={}", sysroot.display()));
+                }
+            }
+        }
         // A C++ exception must not unwind into Rust through the C API.
         // Without exceptions Clipper2 reports its errors without throwing
         // (clipper.core.h, DoError). Disable RTTI as well for smaller/faster code.
@@ -61,14 +144,29 @@ fn main() {
         }
     };
 
+    let finish_compile = |build: &mut cc::Build, lib: &str| {
+        if is_wasm32_unknown {
+            if let Err(err) = build.try_compile(lib) {
+                eprintln!(
+                    "error: failed to compile {lib} for wasm32-unknown-unknown: {err}\n\
+                     note: compiling Clipper2 C++ for wasm32-unknown-unknown requires WASI SDK.\n\
+                     install WASI SDK and set WASI_SDK_PATH=/path/to/wasi-sdk (or place it in /opt/wasi-sdk)."
+                );
+                std::process::exit(1);
+            }
+        } else {
+            build.compile(lib);
+        }
+    };
+
     let mut vendor_build = cc::Build::new();
     configure_common(&mut vendor_build);
     vendor_build
         .file("clipper2c/src/unity_vendor.cpp")
         // Compile clipper.svg.cpp separately so clipper.engine.cpp's MSVC x64
         // math macros (fmin/fmax/nearbyint) cannot leak into it or its headers.
-        .file("clipper2c/vendor/Clipper2/CPP/Utils/clipper.svg.cpp")
-        .compile("clipper2c_vendor");
+        .file("clipper2c/vendor/Clipper2/CPP/Utils/clipper.svg.cpp");
+    finish_compile(&mut vendor_build, "clipper2c_vendor");
 
     let mut glue_build = cc::Build::new();
     configure_common(&mut glue_build);
@@ -77,18 +175,20 @@ fn main() {
     } else {
         glue_build.flag("-Wall").flag("-Wextra").flag("-Werror");
     }
-    glue_build
-        .files([
-            "clipper2c/src/bulk.cpp",
-            "clipper2c/src/clipper2c.cpp",
-            "clipper2c/src/clipper64.cpp",
-            "clipper2c/src/clipperd.cpp",
-            "clipper2c/src/clipperoffset.cpp",
-            "clipper2c/src/polytree.cpp",
-            "clipper2c/src/rect.cpp",
-            "clipper2c/src/svg.cpp",
-        ])
-        .compile("clipper2c");
+    glue_build.files([
+        "clipper2c/src/bulk.cpp",
+        "clipper2c/src/clipper2c.cpp",
+        "clipper2c/src/clipper64.cpp",
+        "clipper2c/src/clipperd.cpp",
+        "clipper2c/src/clipperoffset.cpp",
+        "clipper2c/src/polytree.cpp",
+        "clipper2c/src/rect.cpp",
+        "clipper2c/src/svg.cpp",
+    ]);
+    if is_wasm32_unknown {
+        glue_build.file("clipper2c/src/wasm_shims.cpp");
+    }
+    finish_compile(&mut glue_build, "clipper2c");
 
     #[cfg(feature = "generate-bindings")]
     {
