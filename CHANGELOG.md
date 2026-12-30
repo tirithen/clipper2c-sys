@@ -21,6 +21,25 @@ All notable changes to this project will be documented in this file. Commit mess
 * inline C/C++ conversion helpers in conv.h ([0165f57](https://github.com/tirithen/clipper2c-sys/commit/0165f57fecf4b8eb095cfd7e8146568cb3d0f58f))
 * backport scanline dedup, finger insert, and SelWindow ([e1933ae](https://github.com/tirithen/clipper2c-sys/commit/e1933ae1f146509b45a0c870845ac5cd5537fca0))
 
+### [0.2.2](https://github.com/tirithen/clipper2c-sys/compare/v0.2.1...v0.2.2) (2026-12-30)
+
+### Bug Fixes
+
+* clamp TopX overflow and widen single-point offset delta ([9721f38](https://github.com/tirithen/clipper2c-sys/commit/9721f38a96ede4dec7026a9cf797b614d7739bc1))
+* preserve precision in PathsD Minkowski wrappers ([75b8596](https://github.com/tirithen/clipper2c-sys/commit/75b85964e0b6c0a5f1c32f91672eeb6dbca26c63))
+* harden C glue against OOM, overflow, NaN, and precision loss ([3d0a9bd](https://github.com/tirithen/clipper2c-sys/commit/3d0a9bd5914625ac8b20608549dad2bba7bf099a))
+
+### Features
+
+* add stateless bulk slice and callback 64-bit C ABI ([09d2bb0](https://github.com/tirithen/clipper2c-sys/commit/09d2bb00a86336c2aada967351b147a682c346f2))
+* support standalone wasm32-unknown-unknown builds ([3b66da4](https://github.com/tirithen/clipper2c-sys/commit/3b66da4596dd87eb911e015ab3ab07df9e053416))
+
+### Performance Improvements
+
+* enable unity build, harden C++ flags, and clean build.rs ([3fdef7f](https://github.com/tirithen/clipper2c-sys/commit/3fdef7f76b4693e07a6160d49c8ea1546d74e3d7))
+* inline C/C++ conversion helpers in conv.h ([0165f57](https://github.com/tirithen/clipper2c-sys/commit/0165f57fecf4b8eb095cfd7e8146568cb3d0f58f))
+* backport scanline dedup, finger insert, and SelWindow ([e1933ae](https://github.com/tirithen/clipper2c-sys/commit/e1933ae1f146509b45a0c870845ac5cd5537fca0))
+
 ### [0.2.1](https://github.com/tirithen/clipper2c-sys/compare/v0.2.0...v0.2.1) (2026-11-12)
 
 ### Bug Fixes
