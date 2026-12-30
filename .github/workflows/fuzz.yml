@@ -19,7 +19,7 @@ jobs:
     name: cargo-fuzz c_abi (ASan + UBSan + LSan)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: taiki-e/install-action@v2
         with:
@@ -28,9 +28,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang
-          if ! test -f "$(clang++ --print-file-name=libclang_rt.fuzzer-x86_64.a)"; then
-            sudo apt-get install -y "libclang-rt-$(clang++ -dumpversion | cut -d. -f1)-dev" || true
-          fi
+          CLANG_MAJOR="$(clang++ -dM -E -x c++ /dev/null | awk '/__clang_major__/ {print $3}')"
+          sudo apt-get install -y "libclang-rt-${CLANG_MAJOR}-dev"
       - name: Run c_abi fuzz target
         env:
           CC: clang
@@ -40,12 +39,11 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          FUZZER_LIB="$(clang++ --print-file-name=libclang_rt.fuzzer-x86_64.a)"
+          RESOURCE_DIR="$(clang++ -print-resource-dir)"
+          FUZZER_LIB="$(find "$RESOURCE_DIR" /usr/lib -type f -path '*x86_64*' \( -name 'libclang_rt.fuzzer-x86_64.a' -o -name 'libclang_rt.fuzzer.a' \) 2>/dev/null | head -n 1 || true)"
           if [ ! -f "$FUZZER_LIB" ]; then
-            FUZZER_LIB="$(clang++ --print-file-name=libclang_rt.fuzzer.a)"
+            echo "error: x86_64 libclang_rt.fuzzer archive not found under $RESOURCE_DIR or /usr/lib" >&2
+            exit 1
           fi
-          if [ ! -f "$FUZZER_LIB" ]; then
-            FUZZER_LIB="$(find /usr/lib -name 'libclang_rt.fuzzer-x86_64.a' 2>/dev/null | sort -V | tail -n 1 || true)"
-          fi
-          test -f "$FUZZER_LIB"
-          CUSTOM_LIBFUZZER_PATH="$FUZZER_LIB" cargo +nightly fuzz run c_abi -- -max_total_time=120 -rss_limit_mb=2048
+          echo "Using libFuzzer archive: $FUZZER_LIB"
+          CUSTOM_LIBFUZZER_PATH="$FUZZER_LIB" cargo +nightly fuzz run --target x86_64-unknown-linux-gnu c_abi -- -max_total_time=120 -rss_limit_mb=2048
